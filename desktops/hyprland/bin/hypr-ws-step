@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Move to the next or previous workspace in 1..10, wrapping around.
+# Waybar calls this with 1 or -1 from the workspace wheel.
+set -euo pipefail
+
+step="${1:-1}"
+id="$(hyprctl activeworkspace -j | jq -r .id)"
+if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+    id=1
+fi
+
+next=$(( (id - 1 + step) % 10 ))
+if (( next < 0 )); then
+    next=$(( next + 10 ))
+fi
+next=$(( next + 1 ))
+
+hyprctl dispatch "hl.dsp.focus({ workspace = ${next} })" >/dev/null

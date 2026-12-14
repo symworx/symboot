@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""On-screen volume bar for the keyboard volume keys.
+
+Raising the volume unmutes the default speaker. The stock helper only
+changes the level, so a muted sink stays silent while the number climbs.
+The bar sits at the top right, with the notifications, and does not take the keyboard.
+A second press updates the bar that is already up.
+"""
+
+import fcntl
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+SOCK = RUNTIME / "volume-osd.sock"
+LOCK = RUNTIME / "volume-osd.lock"
+SINK = "@DEFAULT_AUDIO_SINK@"
+HOLD_MS = 1200
+STEP = "5%"
+
+# The desktop theme sets these colors. Nearly solid so the wallpaper
+# does not show through. Ristretto uses the light cream.
+CSS = """
+window {
+  background-color: transparent;
+}
+.osd {
+  background-color: rgba(230, 217, 219, 0.98); /* osd-bg */
+  border: 1px solid rgba(196, 137, 85, 0.8); /* osd-frame */
+  border-radius: 12px;
+  padding: 14px 18px;
+}
+label {
+  color: #2c2525; /* osd-fg */
+  font-family: "Adwaita Sans", sans-serif;
+  font-size: 15px;
+}
+#value {
+  font-size: 15px;
+}
+window.muted #value {
+  color: #fd6883; /* osd-urgent */
+}
+progressbar {
+  min-width: 260px;
+  min-height: 8px;
+}
+progressbar trough {
+  min-height: 8px;
+  background-color: rgba(196, 137, 85, 0.35); /* osd-track */
+  border: none;
+  border-radius: 4px;
+}
+progressbar progress {
+  min-height: 8px;
+  background-color: #f38d70; /* osd-highlight */
+  border: none;
+  border-radius: 4px;
+}
+window.muted progress {
+  background-color: #fd6883; /* osd-urgent */
+}
+"""
+
+
+def usage():
+    print(
+        "usage: volume-osd up|down|mute|show|set PERCENT",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+def parse(argv):
+    if len(argv) == 1 and argv[0] in {"up", "down", "mute", "show"}:
+        return argv[0]
+    if len(argv) == 2 and argv[0] == "set" and argv[1].isdigit():
+        percent = int(argv[1])
+        if 0 <= percent <= 100:
+            return f"set {percent}"
+    usage()
+
+
+def wpctl(args):
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    return subprocess.run(
+        ["wpctl", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def read_state():
+    proc = wpctl(["get-volume", SINK])
+    text = proc.stdout.strip()
+    muted = "MUTED" in text
+    volume = 0.0
+    parts = text.split()
+    if len(parts) >= 2:
+        try:
+            volume = float(parts[1])
+        except ValueError:
+            volume = 0.0
+    percent = max(0, min(100, int(round(volume * 100))))
+    return percent, muted
+
+
+def known(line):
+    if line in {"up", "down", "mute", "show"}:
+        return True
+    if line.startswith("set ") and line[4:].isdigit():
+        return 0 <= int(line[4:]) <= 100
+    return False
+
+
+def apply(line):
+    """Change the default sink, then return percent and mute."""
+    if line == "up":
+        wpctl(["set-mute", SINK, "0"])
+        percent, _muted = read_state()
+        if percent <= 0:
+            wpctl(["set-volume", "-l", "1.0", SINK, STEP])
+        else:
+            wpctl(["set-volume", "-l", "1.0", SINK, f"{STEP}+"])
+    elif line == "down":
+        wpctl(["set-volume", "-l", "1.0", SINK, f"{STEP}-"])
+    elif line == "mute":
+        wpctl(["set-mute", SINK, "toggle"])
+    elif line.startswith("set "):
+        wpctl(["set-mute", SINK, "0"])
+        wpctl(["set-volume", "-l", "1.0", SINK, f"{line[4:]}%"])
+    return read_state()
+
+
+def deliver(line):
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(0.3)
+        client.connect(str(SOCK))
+        client.sendall((line + "\n").encode())
+        client.close()
+        return True
+    except OSError:
+        return False
+
+
+def listen(on_line, stop):
+    if SOCK.exists():
+        SOCK.unlink()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(SOCK))
+    os.chmod(SOCK, 0o600)
+    server.listen(16)
+    server.settimeout(0.2)
+
+    def loop():
+        while not stop.is_set():
+            try:
+                conn, _addr = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                try:
+                    conn.settimeout(0.2)
+                    data = conn.recv(256)
+                except OSError:
+                    continue
+            for raw in data.decode(errors="replace").splitlines():
+                line = raw.strip()
+                if line:
+                    on_line(line)
+
+    threading.Thread(target=loop, name="volume-osd", daemon=True).start()
+    return server
+
+
+def present(percent, muted):
+    import gi
+
+    # Gdk 3 has to be chosen before anything imports Gdk 4. GtkLayerShell
+    # 0.1 is the GTK 3 typelib, and importing Gdk first pulls in 4.0.
+    import cairo
+
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+
+    window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+    window.set_title("Volume")
+    window.set_decorated(False)
+    window.set_resizable(False)
+    window.set_can_focus(False)
+    window.set_accept_focus(False)
+    window.set_focus_on_map(False)
+    window.set_skip_taskbar_hint(True)
+    window.set_skip_pager_hint(True)
+    window.set_app_paintable(True)
+    visual = window.get_screen().get_rgba_visual()
+    if visual is not None:
+        window.set_visual(visual)
+
+    # Overlay, no exclusive zone, no keyboard. The bar must not take focus.
+    GtkLayerShell.init_for_window(window)
+    GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_namespace(window, "volume-osd")
+    GtkLayerShell.set_keyboard_mode(window, GtkLayerShell.KeyboardMode.NONE)
+    GtkLayerShell.set_exclusive_zone(window, 0)
+    GtkLayerShell.set_anchor(window, GtkLayerShell.Edge.TOP, True)
+    GtkLayerShell.set_anchor(window, GtkLayerShell.Edge.RIGHT, True)
+    GtkLayerShell.set_margin(window, GtkLayerShell.Edge.TOP, 48)
+    GtkLayerShell.set_margin(window, GtkLayerShell.Edge.RIGHT, 16)
+
+    def clear_window(_widget, cr):
+        # The window itself stays clear so the rounded panel is the
+        # only shape. A square window would leave light corners.
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        return False
+
+    window.connect("draw", clear_window)
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS.encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        window.get_screen(),
+        provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_USER,
+    )
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    box.set_size_request(260, -1)
+    box.get_style_context().add_class("osd")
+    head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    title = Gtk.Label(label="Volume", xalign=0, hexpand=True)
+    value = Gtk.Label(label="", xalign=1)
+    value.set_name("value")
+    bar = Gtk.ProgressBar()
+    bar.set_show_text(False)
+    bar.set_hexpand(True)
+    head.pack_start(title, True, True, 0)
+    head.pack_end(value, False, False, 0)
+    box.pack_start(head, False, False, 0)
+    box.pack_start(bar, True, True, 0)
+    window.add(box)
+
+    hide_id = {"id": None}
+
+    def render(level, is_muted):
+        value.set_text("Muted" if is_muted else f"{level}%")
+        bar.set_fraction(max(0.0, min(1.0, level / 100)))
+        style = window.get_style_context()
+        if is_muted:
+            style.add_class("muted")
+        else:
+            style.remove_class("muted")
+
+    def arm():
+        if hide_id["id"] is not None:
+            GLib.source_remove(hide_id["id"])
+        hide_id["id"] = GLib.timeout_add(HOLD_MS, Gtk.main_quit)
+
+    def handle(line):
+        if known(line):
+            render(*apply(line))
+            window.show_all()
+            arm()
+        return False
+
+    render(percent, muted)
+    window.show_all()
+    arm()
+
+    stop = threading.Event()
+    server = listen(lambda line: GLib.idle_add(handle, line), stop)
+    try:
+        Gtk.main()
+    finally:
+        stop.set()
+        server.close()
+        try:
+            SOCK.unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def main():
+    if shutil.which("wpctl") is None:
+        print("wpctl is not installed", file=sys.stderr)
+        return 1
+    line = parse(sys.argv[1:])
+    if deliver(line):
+        return 0
+    lock = open(LOCK, "a+")
+    try:
+        held = False
+        for _ in range(80):
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if deliver(line):
+                    return 0
+                time.sleep(0.025)
+        if not held:
+            print("volume display is busy", file=sys.stderr)
+            return 1
+        if deliver(line):
+            return 0
+        percent, muted = apply(line)
+        try:
+            return present(percent, muted)
+        except Exception as exc:
+            print(f"volume display unavailable: {exc}", file=sys.stderr)
+            return 1
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

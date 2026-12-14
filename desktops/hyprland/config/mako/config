@@ -1,0 +1,15 @@
+font=Adwaita Sans 9
+# note-bg
+background-color=#E6D9DBF0
+# note-fg
+text-color=#2C2525
+# note-frame
+border-color=#C48955
+border-size=2
+border-radius=8
+width=320
+height=100
+max-visible=5
+default-timeout=5000
+anchor=top-right
+margin=10

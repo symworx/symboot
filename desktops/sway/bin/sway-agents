@@ -1,0 +1,813 @@
+#!/usr/bin/env python3
+"""List agent terminals, then Emacs frames, and focus the one you pick.
+
+Super+Shift+Ctrl+A runs this. A second press closes it. Enter on a row jumps
+to that window. Each row starts with its menu number, so typing the
+number and Enter jumps there too.
+Agent rows come first and follow the tiles: workspace, then left to
+right or top to bottom, then the tmux window number. Emacs, Neovim,
+and VS Code windows follow in that order, each under a plain left-aligned name.
+The rule is not a window. Enter on an editor row only focuses it.
+Nothing here talks to an editor. The rows are Sway windows.
+
+A window counts when grok, ollama, or another agent is in its process
+tree, its title, or a tmux window attached inside it. sjmp pins
+(~/.config/symjump/favorites.toml) label the row when the agent's
+directory sits under a favorite. An agent-flow tmux window also shows
+its tmux window number; Enter selects that window, then focuses the
+terminal. A detached session opens in Foot.
+"""
+
+import fcntl
+import os
+import re
+import signal
+import subprocess
+import sys
+
+AGENTS = {
+    "grok",
+    "ollama",
+    "claude",
+    "codex",
+    "aider",
+    "gemini",
+    "sgpt",
+    "aichat",
+    "gptme",
+    "llm",
+    "mods",
+    "fabric",
+    "interpreter",
+    "open-interpreter",
+}
+
+SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def comm_of(pid):
+    return read_text(f"/proc/{pid}/comm").strip()
+
+
+def argv0(pid):
+    raw = read_text(f"/proc/{pid}/cmdline")
+    if not raw:
+        return ""
+    token = raw.split("\0", 1)[0]
+    return os.path.basename(token)
+
+
+def is_agent(name):
+    name = name.strip().lower()
+    if name in AGENTS:
+        return name
+    if name.startswith("grok"):
+        return "grok"
+    return ""
+
+
+def agent_in_title(title):
+    title = " ".join(title.split())
+    if not title:
+        return ""
+    found = is_agent(title)
+    if found:
+        return found
+    if " - " in title:
+        return is_agent(title.rsplit(" - ", 1)[-1])
+    return ""
+
+
+def children_map():
+    children = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        stat = read_text(f"/proc/{name}/stat")
+        end = stat.rfind(")")
+        if end < 0:
+            continue
+        fields = stat[end + 2 :].split()
+        if len(fields) < 2:
+            continue
+        children.setdefault(fields[1], []).append(int(name))
+    return children
+
+
+def descendants(root, children):
+    found = []
+    stack = list(children.get(str(root), []))
+    while stack:
+        pid = stack.pop()
+        found.append(pid)
+        stack.extend(children.get(str(pid), []))
+    return found
+
+
+def windows():
+    raw = subprocess.check_output(["swaymsg", "-t", "get_tree"], text=True)
+    tree = json_loads(raw)
+    found = []
+
+    seq = 0
+
+    def walk(node, workspace, parent_layout, sibling_index, sibling_count):
+        nonlocal seq
+        if node.get("type") == "workspace":
+            workspace = node.get("name") or workspace
+        if node.get("type") == "con" and node.get("pid") and (
+            node.get("app_id") or node.get("name")
+        ):
+            rect = node.get("rect") or {}
+            seq += 1
+            found.append(
+                {
+                    "id": node["id"],
+                    "pid": node["pid"],
+                    "app": node.get("app_id") or "window",
+                    "name": node.get("name") or "",
+                    "workspace": workspace or "",
+                    "focused": bool(node.get("focused")),
+                    "x": rect.get("x", 0),
+                    "y": rect.get("y", 0),
+                    "order": seq,
+                    "parent_layout": parent_layout,
+                    "sibling_index": sibling_index,
+                    "sibling_count": sibling_count,
+                }
+            )
+        kids = node.get("nodes") or []
+        layout = node.get("layout") or parent_layout
+        for index, child in enumerate(kids):
+            walk(child, workspace, layout, index, len(kids))
+        floats = node.get("floating_nodes") or []
+        for index, child in enumerate(floats):
+            walk(child, workspace, "floating", index, len(floats))
+
+    walk(tree, "", "none", 0, 1)
+    return found
+
+
+def json_loads(raw):
+    import json
+
+    return json.loads(raw)
+
+
+def tmux_capture(args):
+    try:
+        return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def tmux_state():
+    """Agent tmux windows, and clients attached to their sessions.
+
+    agent-flow (the sjmp dashboard) names the session af-<project> and
+    puts the agent in a numbered window. list-clients exits 1 when no
+    client is attached, so an empty client list is not a failure.
+    """
+    panes = tmux_capture(
+        [
+            "tmux",
+            "list-panes",
+            "-a",
+            "-F",
+            "\t".join(
+                [
+                    "#{session_name}",
+                    "#{window_index}",
+                    "#{window_name}",
+                    "#{pane_current_command}",
+                    "#{pane_title}",
+                    "#{pane_current_path}",
+                    "#{pane_left}",
+                    "#{pane_top}",
+                ]
+            ),
+        ]
+    )
+    clients_raw = tmux_capture(
+        [
+            "tmux",
+            "list-clients",
+            "-F",
+            "#{client_pid}\t#{session_name}\t#{window_index}",
+        ]
+    )
+    grouped = {}
+    for line in panes.splitlines():
+        session, index, name, command, title, path, left, top = (
+            line.split("\t") + [""] * 7
+        )[:8]
+        if not index.isdigit() or not SESSION_NAME.match(session):
+            continue
+        slot = grouped.setdefault(
+            (session, int(index)),
+            {
+                "session": session,
+                "index": int(index),
+                "name": name,
+                "agents": [],
+                "paths": [],
+                "panes": [],
+            },
+        )
+        if name and not slot["name"]:
+            slot["name"] = name
+        agent = ""
+        for label in (command, title):
+            agent = is_agent(label) or agent
+        if agent:
+            slot["panes"].append(
+                {
+                    "agent": agent,
+                    "left": int(left) if left.isdigit() else 0,
+                    "top": int(top) if top.isdigit() else 0,
+                    "path": path,
+                }
+            )
+        if path:
+            slot["paths"].append(path)
+    agent_windows = []
+    for slot in grouped.values():
+        slot["panes"].sort(key=lambda pane: (pane["top"], pane["left"]))
+        ordered = []
+        for pane in slot["panes"]:
+            if pane["agent"] not in ordered:
+                ordered.append(pane["agent"])
+            if pane["path"]:
+                slot["paths"].append(pane["path"])
+        if ordered:
+            slot["agents"] = ordered
+            agent_windows.append(slot)
+    clients = []
+    for line in clients_raw.splitlines():
+        pid, session, index = (line.split("\t") + ["", ""])[:3]
+        if pid.isdigit() and index.isdigit() and SESSION_NAME.match(session):
+            clients.append({"pid": int(pid), "session": session, "index": int(index)})
+    return agent_windows, clients
+
+
+def agents_for(window):
+    names = set()
+    titled = agent_in_title(window["name"])
+    if titled:
+        names.add(titled)
+    for pid in window["pids"]:
+        for label in (comm_of(pid), argv0(pid)):
+            agent = is_agent(label)
+            if agent:
+                names.add(agent)
+    return sorted(names)
+
+
+def load_favorites():
+    """sjmp pins. The toolbox wrapper is slow, so read the file it uses."""
+    path = os.path.expanduser("~/.config/symjump/favorites.toml")
+    favorites = []
+    current = None
+    for line in read_text(path).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line == "[[favorites]]":
+            current = {}
+            favorites.append(current)
+            continue
+        if line.startswith("[[") or current is None or "=" not in line:
+            if line.startswith("[["):
+                current = None
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key == "path":
+            current["path"] = os.path.realpath(os.path.expanduser(value))
+        elif key in ("label", "keys"):
+            current[key] = value
+    return [item for item in favorites if item.get("path")]
+
+
+def match_favorite(paths, favorites):
+    best = None
+    best_len = -1
+    for raw in paths:
+        if not raw:
+            continue
+        try:
+            cwd = os.path.realpath(raw)
+        except OSError:
+            continue
+        for favorite in favorites:
+            root = favorite["path"]
+            if cwd == root or cwd.startswith(root.rstrip("/") + "/"):
+                if len(root) > best_len:
+                    best = favorite
+                    best_len = len(root)
+    return best
+
+
+def favorite_for_session(session, favorites):
+    slug = session[3:] if session.startswith("af-") else ""
+    if not slug:
+        return None
+    for favorite in favorites:
+        label = favorite.get("label") or ""
+        base = os.path.basename(favorite["path"].rstrip("/"))
+        if slug == label or slug == base:
+            return favorite
+    return None
+
+
+def place_label(favorite):
+    if not favorite:
+        return ""
+    label = favorite.get("label") or os.path.basename(favorite["path"].rstrip("/"))
+    keys = favorite.get("keys") or ""
+    if keys:
+        return f"{label} ({keys})"
+    return label
+
+
+def cwds(pids):
+    found = []
+    for pid in pids:
+        link = f"/proc/{pid}/cwd"
+        if os.path.islink(link) or os.path.isdir(link):
+            try:
+                found.append(os.path.realpath(link))
+            except OSError:
+                pass
+    return found
+
+
+def index_windows(found, children):
+    for window in found:
+        pids = set(descendants(window["pid"], children))
+        pids.add(window["pid"])
+        window["pids"] = pids
+    return found
+
+
+def host_for(client_pid, indexed):
+    for window in indexed:
+        if client_pid in window["pids"]:
+            return window
+    return None
+
+
+def spot_label(window):
+    """Where this window sits in its split. Empty when it is the only tile."""
+    if not window:
+        return ""
+    layout = window.get("parent_layout") or ""
+    count = window.get("sibling_count") or 1
+    index = window.get("sibling_index") or 0
+    if count < 2:
+        return ""
+    if layout == "splith":
+        if count == 2:
+            return "left" if index == 0 else "right"
+        return f"col {index + 1}"
+    if layout == "splitv":
+        if count == 2:
+            return "top" if index == 0 else "bottom"
+        return f"row {index + 1}"
+    if layout in ("tabbed", "stacked"):
+        return f"tab {index + 1}"
+    if layout == "floating":
+        return "float"
+    return ""
+
+
+def tile_key(entry):
+    """Workspace, then the tile walk, then the tmux window and its panes.
+
+    The walk visits a horizontal split left to right and a vertical split
+    top to bottom, which is the order Sway stores the children.
+    """
+    workspace = entry.get("workspace") or ""
+    if workspace.isdigit():
+        workspace_key = (0, int(workspace))
+    elif workspace:
+        workspace_key = (1, workspace)
+    else:
+        workspace_key = (2, "")
+    tmux = entry.get("tmux") or {}
+    return (
+        workspace_key,
+        entry.get("order", 10**9),
+        tmux.get("index", 0),
+        tmux.get("pane_top", 0),
+        tmux.get("pane_left", 0),
+    )
+
+
+def shorten(text, limit=42):
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def collect():
+    children = children_map()
+    indexed = index_windows(windows(), children)
+    favorites = load_favorites()
+    agent_windows, clients = tmux_state()
+    entries = []
+    used = set()
+
+    for slot in agent_windows:
+        host = None
+        showing = False
+        for client in clients:
+            if client["session"] != slot["session"]:
+                continue
+            sway = host_for(client["pid"], indexed)
+            if sway is None:
+                continue
+            if client["index"] == slot["index"]:
+                host = sway
+                showing = True
+                break
+            if host is None:
+                host = sway
+        favorite = match_favorite(slot["paths"], favorites) or favorite_for_session(
+            slot["session"], favorites
+        )
+        title = slot["name"]
+        if host and showing and host["name"]:
+            title = host["name"]
+        first = slot["panes"][0] if slot["panes"] else {}
+        entries.append(
+            {
+                "id": host["id"] if host else None,
+                "app": host["app"] if host else "tmux",
+                "name": title,
+                "workspace": host["workspace"] if host else "",
+                "focused": bool(host and host["focused"] and showing),
+                "agents": slot["agents"],
+                "place": place_label(favorite),
+                "spot": spot_label(host),
+                "order": host["order"] if host else 10**9,
+                "tmux": {
+                    "session": slot["session"],
+                    "index": slot["index"],
+                    "pane_left": first.get("left", 0),
+                    "pane_top": first.get("top", 0),
+                },
+            }
+        )
+        if host:
+            used.add(host["id"])
+
+    for window in indexed:
+        if window["id"] in used:
+            continue
+        names = agents_for(window)
+        if not names:
+            continue
+        favorite = match_favorite(cwds(window["pids"]), favorites)
+        entries.append(
+            {
+                "id": window["id"],
+                "app": window["app"],
+                "name": window["name"],
+                "workspace": window["workspace"],
+                "focused": window["focused"],
+                "agents": names,
+                "place": place_label(favorite),
+                "spot": spot_label(window),
+                "order": window.get("order", 10**9),
+                "tmux": None,
+            }
+        )
+
+    entries.sort(key=tile_key)
+    entries.extend(editor_entries(indexed, used, children))
+    return entries
+
+
+# app_id or process name. A terminal title that merely mentions the
+# editor does not count. Neovim in Foot counts because nvim is in the
+# process tree. Order here is the order of the sections.
+EDITORS = (
+    ("emacs", {"emacs"}),
+    ("neovim", {"neovide", "neovim", "nvim", "goneovim", "nvim-qt", "nvui"}),
+    ("vscode", {"code", "code-oss", "code-url-handler", "codium", "vscodium", "vscode"}),
+)
+
+
+def editor_kind(window, children):
+    app = (window.get("app") or "").lower()
+    for label, names in EDITORS:
+        if app in names:
+            return label
+    found = set()
+    pids = [window["pid"], *descendants(window["pid"], children)]
+    for pid in pids:
+        found.add(comm_of(pid).lower())
+        found.add(argv0(pid).lower())
+    for label, names in EDITORS:
+        if found & names:
+            return label
+    return ""
+
+
+def editor_entries(indexed, used, children):
+    """Editor windows from the Sway tree. No editor socket is opened."""
+    grouped = {label: [] for label, _names in EDITORS}
+    for window in indexed:
+        if window["id"] in used:
+            continue
+        label = editor_kind(window, children)
+        if not label:
+            continue
+        grouped[label].append(
+            {
+                "id": window["id"],
+                "app": window.get("app") or label,
+                "name": window["name"] or label,
+                "workspace": window["workspace"],
+                "focused": window["focused"],
+                "agents": [],
+                "place": "",
+                "spot": spot_label(window),
+                "order": window.get("order", 10**9),
+                "tmux": None,
+                "section": label,
+            }
+        )
+    found = []
+    for label, _names in EDITORS:
+        rows = grouped[label]
+        rows.sort(key=tile_key)
+        found.extend(rows)
+    return found
+
+
+def row_cells(entry):
+    """Focus, kind, workspace, split position, project pin, title.
+
+    The terminal program (foot) and the tmux session name are not
+    columns. Enter still selects a tmux window when the row has one.
+    """
+    if entry.get("section") in {label for label, _names in EDITORS}:
+        kind = entry["section"]
+    else:
+        kind = ", ".join(entry["agents"])
+    workspace = f"ws {entry['workspace']}" if entry.get("workspace") else ""
+    return [
+        "●" if entry["focused"] else "",
+        kind,
+        workspace,
+        entry.get("spot") or "",
+        entry.get("place") or "",
+        shorten(entry["name"]),
+    ]
+
+
+def column_plan(cells):
+    """Columns that have any text, and the pad width of each but the last."""
+    keep = [
+        index
+        for index in range(len(cells[0]))
+        if any(row[index] for row in cells)
+    ]
+    widths = [max(len(row[index]) for row in cells) for index in keep[:-1]]
+    return keep, widths
+
+
+def paint_row(number, row, keep, widths):
+    shown = [f"{number:>2}"]
+    for slot, index in enumerate(keep):
+        text = row[index]
+        if slot < len(widths):
+            text = text.ljust(widths[slot])
+        shown.append(text)
+    return "  ·  ".join(shown)
+
+
+SECTION_LABEL = {
+    "emacs": "Emacs",
+    "neovim": "Neovim",
+    "vscode": "VS Code",
+}
+
+
+def separator_row(label):
+    """Section name only, left aligned, like the Agents prompt. Not a window."""
+    return SECTION_LABEL.get(label, label)
+
+
+def format_rows(entries):
+    """One grid. Agents, then a labeled rule for each editor that is open."""
+    section_names = {label for label, _names in EDITORS}
+    agents = [entry for entry in entries if entry.get("section") not in section_names]
+    groups = []
+    for label, _names in EDITORS:
+        rows = [entry for entry in entries if entry.get("section") == label]
+        if rows:
+            groups.append((label, rows))
+    cells = [row_cells(entry) for entry in agents]
+    for _label, rows in groups:
+        cells.extend(row_cells(entry) for entry in rows)
+    if not cells:
+        return [], []
+    keep, widths = column_plan(cells)
+    labels = []
+    targets = []
+    number = 1
+    for entry in agents:
+        labels.append(paint_row(number, row_cells(entry), keep, widths))
+        targets.append(entry)
+        number += 1
+    for label, rows in groups:
+        labels.append(separator_row(label))
+        targets.append(None)
+        for entry in rows:
+            labels.append(paint_row(number, row_cells(entry), keep, widths))
+            targets.append(entry)
+            number += 1
+    return labels, targets
+
+
+def pick_index(choice, labels):
+    """Match rofi's line. Fall back to the leading window number."""
+    if not choice:
+        return None
+    raw = choice.rstrip("\r\n")
+    if raw in labels:
+        return labels.index(raw)
+    want = raw.strip()
+    hits = [i for i, label in enumerate(labels) if label.strip() == want]
+    if len(hits) == 1:
+        return hits[0]
+    token = want.split()[0] if want else ""
+    if token.isdigit():
+        hits = [i for i, label in enumerate(labels) if label.strip().split()[0] == token]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def notify(message):
+    if shutil_which("notify-send"):
+        subprocess.run(
+            ["notify-send", "--app-name=Sway", "--expire-time=2000", "Agents", message],
+            check=False,
+        )
+    else:
+        print(message, file=sys.stderr)
+
+
+def shutil_which(name):
+    for directory in os.environ.get("PATH", "").split(":"):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return ""
+
+
+def runtime_paths():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return (
+        os.path.join(runtime, "sway-agents.lock"),
+        os.path.join(runtime, "sway-agents.pid"),
+    )
+
+
+def close_listed(pidfile):
+    try:
+        pid = int(open(pidfile, encoding="utf-8").read().strip())
+    except (OSError, ValueError):
+        return
+    if pid <= 0:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def acquire():
+    """Hold the menu lock. A second Super+Shift+A closes the open list and leaves."""
+    lock_path, pidfile = runtime_paths()
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        close_listed(pidfile)
+        os.close(fd)
+        raise SystemExit(0)
+    try:
+        pid = int(open(pidfile, encoding="utf-8").read().strip())
+    except (OSError, ValueError):
+        pid = 0
+    if pid and not os.path.exists(f"/proc/{pid}"):
+        try:
+            os.remove(pidfile)
+        except OSError:
+            pass
+    return fd, pidfile
+
+
+def menu_keys(action):
+    script = os.path.expanduser("~/.local/bin/menu-keys")
+    if not os.access(script, os.X_OK):
+        return
+    subprocess.run([script, action], check=False)
+
+
+def choose(labels, pidfile):
+    # Centered, same as Super+D. Tall enough for the editor sections.
+    # The theme hides the scrollbar,
+    # so a short list was clipping VS Code under the Emacs rows.
+    count = min(len(labels), 18)
+    theme = os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+        "rofi",
+        "purple.rasi",
+    )
+    command = [
+            "rofi",
+            "-dmenu",
+            "-i",
+            "-p",
+            "Agents",
+            "-no-custom",
+            "-pid",
+            pidfile,
+    ]
+    if os.path.isfile(theme):
+        command.extend(["-theme", theme])
+    command.extend([
+            "-theme-str",
+            (
+                "* {font: \"monospace 11\";} "
+                "window {location: center; anchor: center; width: 820px;} "
+                f"listview {{lines: {count}; scrollbar: true;}}"
+            ),
+    ])
+    menu_keys("suspend")
+    try:
+        result = subprocess.run(
+            command,
+            input="\n".join(labels) + "\n",
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        menu_keys("restore")
+    if result.returncode != 0:
+        return ""
+    return result.stdout
+
+
+def jump(entry):
+    tmux = entry["tmux"]
+    if tmux:
+        target = f"{tmux['session']}:{tmux['index']}"
+        subprocess.run(["tmux", "select-window", "-t", target], check=False)
+    if entry["id"] is not None:
+        subprocess.run(["swaymsg", f"[con_id={entry['id']}] focus"], check=False)
+        return
+    if tmux:
+        target = f"{tmux['session']}:{tmux['index']}"
+        subprocess.run(
+            ["swaymsg", "exec", f"foot tmux attach-session -t {target}"],
+            check=False,
+        )
+
+
+def main():
+    if "--print" in sys.argv[1:]:
+        entries = collect()
+        labels, _targets = format_rows(entries)
+        print("\n".join(labels))
+        return 0
+    _lock, pidfile = acquire()
+    entries = collect()
+    if not entries:
+        notify("No agent or editor windows")
+        return 0
+    labels, targets = format_rows(entries)
+    index = pick_index(choose(labels, pidfile), labels)
+    if index is None or targets[index] is None:
+        return 0
+    jump(targets[index])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

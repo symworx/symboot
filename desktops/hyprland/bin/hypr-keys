@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Scrollable list of the Hyprland keybindings in hyprland.lua."""
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+# Keep this aligned with desktops/hyprland/config/hypr/hyprland.lua.
+SECTIONS = (
+    (
+        "Launch",
+        (
+            ("Super", "Open or close the window list"),
+            ("Super+Return", "Foot"),
+            ("Super+Shift+B", "Firefox"),
+            ("Super+Shift+F", "Files"),
+            ("Super+Shift+N", "Emacs"),
+            ("Super+Shift+Alt+M", "Spotify"),
+            ("Super+Space", "Dot menu"),
+            ("Super+D", "Dot menu"),
+            ("Super+Alt+Space", "App list"),
+            ("Super+K", "This list"),
+        ),
+    ),
+    (
+        "Windows",
+        (
+            ("Super+Q", "Close the window"),
+            ("Super+F", "Fullscreen"),
+            ("Super+Alt+F", "Full width"),
+            ("Super+T", "Float the window"),
+            ("Super+M", "Hide the window"),
+            ("Super+S", "Show or hide the scratchpad"),
+            ("Super+arrows", "Move focus"),
+            ("Super+Shift+arrows", "Move the window"),
+            ("Super+minus / equal", "Narrow or widen"),
+            ("Super+Shift+minus / equal", "Shorter or taller"),
+        ),
+    ),
+    (
+        "Workspaces",
+        (
+            ("Super+1 … 9", "Go to that workspace"),
+            ("Super+0", "Go to workspace 10"),
+            ("Super+Tab", "Next workspace on this screen"),
+            ("Super+Shift+Tab", "Previous workspace on this screen"),
+            ("Super+Ctrl+Tab", "Last workspace"),
+            ("Super+Page Up / Page Down", "Previous or next workspace"),
+            ("Super+Shift+Page Up / Page Down", "Take the window with you"),
+            ("Super+Shift+number", "Move the window there"),
+        ),
+    ),
+    (
+        "Session",
+        (
+            ("Super+Ctrl+L", "Lock"),
+            ("Super+Escape", "Log out"),
+            ("Super+Shift+E", "Log out"),
+            ("Print", "Screenshot a region"),
+            ("Super+Shift+S", "Screenshot a region"),
+            ("Volume, brightness, media", "Laptop keys, including on the lock screen"),
+        ),
+    ),
+)
+
+
+class KeyList(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.symworx.HyprKeybinds")
+
+    def do_activate(self):
+        windows = self.get_windows()
+        if windows:
+            windows[0].present()
+            return
+
+        window = Gtk.ApplicationWindow(application=self, title="Keys")
+        window.set_default_size(560, 640)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        scroll.set_child(rows)
+        box.append(scroll)
+
+        for title, binds in SECTIONS:
+            heading = Gtk.Label(label=title, xalign=0)
+            heading.add_css_class("heading")
+            rows.append(heading)
+            for keys, action in binds:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+                key = Gtk.Label(label=keys, xalign=0)
+                key.set_width_chars(28)
+                key.add_css_class("monospace")
+                action_label = Gtk.Label(label=action, xalign=0, hexpand=True)
+                action_label.set_wrap(True)
+                row.append(key)
+                row.append(action_label)
+                rows.append(row)
+
+        window.set_child(box)
+        controller = Gtk.EventControllerKey()
+        controller.connect("key-pressed", self.on_key)
+        window.add_controller(controller)
+        window.present()
+
+    def on_key(self, _controller, keyval, _keycode, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+        return False
+
+
+if __name__ == "__main__":
+    raise SystemExit(KeyList().run(None))

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Per-core usage grid for the bar.
+
+Eight cores per row. Sixteen cores are two rows. A machine with more
+cores grows a partial or full row for each further eight. Idle is
+purple. A working core leaves that for amber, then a full core ends
+on pink. White is not on the scale, so a hot core stays a color.
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+COLS = 8
+CELL = "■"
+GAP = "\u2006"
+# Purple and pink are the ends. Amber sits in the middle so a core at
+# half load is warm, not another shade of pink.
+STOPS = (
+    (0.0, (0x5C, 0x30, 0xA8)),
+    (0.50, (0xFF, 0xB0, 0x20)),
+    (1.0, (0xFF, 0x4D, 0x9A)),
+)
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+STATE = RUNTIME / "waybar-cores.json"
+
+
+def color(percent):
+    t = max(0.0, min(1.0, percent / 100))
+    for (left_t, left), (right_t, right) in zip(STOPS, STOPS[1:]):
+        if t <= right_t:
+            span = right_t - left_t
+            u = 0 if span == 0 else (t - left_t) / span
+            rgb = tuple(round(a + (b - a) * u) for a, b in zip(left, right))
+            return "#{:02X}{:02X}{:02X}".format(*rgb)
+    last = STOPS[-1][1]
+    return "#{:02X}{:02X}{:02X}".format(*last)
+
+
+def point_size(rows):
+    # The bar is 36px tall. Two rows stay large. Further rows shrink so
+    # a third and a fourth still fit. Past that the cells stay at the
+    # smallest size and the extra rows are still drawn.
+    if rows <= 2:
+        return 9
+    if rows == 3:
+        return 6
+    return 4
+
+
+def grid(levels):
+    """Pango markup. Each row holds up to eight cores. The last row may be short."""
+    rows = []
+    for start in range(0, len(levels), COLS):
+        chunk = levels[start : start + COLS]
+        cells = [
+            f'<span foreground="{color(percent)}">{CELL}</span>' for percent in chunk
+        ]
+        rows.append(GAP.join(cells))
+    size = point_size(len(rows)) * 1024
+    body = "\n".join(rows)
+    return f'<span font_size="{size}">{body}</span>'
+
+
+def tooltip(overall, levels):
+    lines = [f"CPU {overall}%"]
+    for start in range(0, len(levels), COLS):
+        chunk = levels[start : start + COLS]
+        lines.append(" ".join(f"{percent:3d}" for percent in chunk))
+    return "\n".join(lines)
+
+
+def snapshot():
+    """Aggregate and per-core (total, idle) counters from /proc/stat."""
+    agg = None
+    cpus = []
+    with open("/proc/stat", encoding="ascii") as handle:
+        for line in handle:
+            if not line.startswith("cpu"):
+                break
+            parts = line.split()
+            nums = [int(part) for part in parts[1:]]
+            while len(nums) < 8:
+                nums.append(0)
+            idle = nums[3] + nums[4]
+            total = sum(nums[:8])
+            if parts[0] == "cpu":
+                agg = [total, idle]
+            else:
+                cpus.append([total, idle])
+    if agg is None or not cpus:
+        raise RuntimeError("no cpu counters in /proc/stat")
+    return {"agg": agg, "cpus": cpus}
+
+
+def percent(prev, cur):
+    total = cur[0] - prev[0]
+    idle = cur[1] - prev[1]
+    if total <= 0:
+        return 0
+    used = 100 * (total - idle) / total
+    return max(0, min(100, round(used)))
+
+
+def load_state():
+    try:
+        data = json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or "cpus" not in data or "agg" not in data:
+        return None
+    return data
+
+
+def save_state(snap):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(snap), encoding="utf-8")
+    os.replace(tmp, STATE)
+
+
+def measure():
+    snap = snapshot()
+    prev = load_state()
+    if prev is None or len(prev["cpus"]) != len(snap["cpus"]):
+        save_state(snap)
+        time.sleep(0.2)
+        prev = snap
+        snap = snapshot()
+    levels = [percent(old, new) for old, new in zip(prev["cpus"], snap["cpus"])]
+    overall = percent(prev["agg"], snap["agg"])
+    save_state(snap)
+    return overall, levels
+
+
+def payload(overall, levels):
+    return {
+        "text": grid(levels),
+        "tooltip": tooltip(overall, levels),
+        "percentage": overall,
+    }
+
+
+def emit(overall, levels):
+    print(json.dumps(payload(overall, levels), ensure_ascii=False))
+
+
+def self_test():
+    sixteen = grid(list(range(0, 100, 6))[:16])
+    twenty = grid(list(range(20)))
+    eight = grid([0, 25, 50, 75, 100, 10, 40, 90])
+    lines = sixteen.split("\n")
+    assert len(lines) == 2, lines
+    assert all(line.count(CELL) == 8 for line in lines)
+    grown = twenty.split("\n")
+    assert [line.count(CELL) for line in grown] == [8, 8, 4]
+    assert eight.count("\n") == 0 and eight.count(CELL) == 8
+    assert color(0) == "#5C30A8"
+    assert color(50) == "#FFB020"
+    assert color(100) == "#FF4D9A"
+    assert color(20) != color(0)
+    assert color(60) not in (color(0), color(50), color(100))
+    assert color(90) != color(100)
+    tip = tooltip(14, [1, 2, 3, 4])
+    assert tip.splitlines() == ["CPU 14%", "  1   2   3   4"]
+    print("waybar-cores self-test ok")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
+        self_test()
+        return 0
+    try:
+        overall, levels = measure()
+    except (OSError, RuntimeError) as exc:
+        print(f"CPU — ({exc})", file=sys.stderr)
+        emit(0, [])
+        return 0
+    emit(overall, levels)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

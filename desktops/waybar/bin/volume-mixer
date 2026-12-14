@@ -1,0 +1,5 @@
+#!/bin/bash
+# The speaker opens this mixer. The theme is only for this process,
+# so Files and other GTK apps stay as they are.
+export GTK_THEME=DeskPurple
+exec pavucontrol "$@"

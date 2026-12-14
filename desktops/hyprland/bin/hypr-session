@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Session menu. hyprland-dialog prints the chosen button label.
+# A second click focuses the open menu instead of starting another.
+set -euo pipefail
+
+lock="${XDG_RUNTIME_DIR:-/tmp}/hypr-session.lock"
+exec 9>"$lock"
+if ! flock -n 9; then
+    hyprctl dispatch 'hl.dsp.focus({ window = "class:hyprland-dialog" })' >/dev/null 2>&1 || true
+    exit 0
+fi
+
+choice="$(hyprland-dialog \
+    --apptitle "Session" \
+    --title "Session" \
+    --text "Lock, suspend, or log out. Hue turns the backdrop color." \
+    --buttons "Lock;Suspend;Log out;Hue;Cancel")"
+choice="${choice//$'\n'/}"
+
+case "$choice" in
+    Lock) loginctl lock-session ;;
+    Suspend) systemctl suspend ;;
+    "Log out") hyprctl dispatch 'hl.dsp.exit()' ;;
+    Hue) setsid hypr-hue >/dev/null 2>&1 </dev/null & ;;
+esac

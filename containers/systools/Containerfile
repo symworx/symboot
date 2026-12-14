@@ -1,0 +1,79 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# systools
+#
+# Host tools for an atomic install. 
+# ========================================================= #
+
+FROM localhost/base:latest AS build
+
+ARG SJMP_VERSION=0.3.0
+ARG SYMKIT_VERSION=0.4.0
+ARG SYMCOURSE_VERSION=0.2.1
+ARG SYMPROJECT_VERSION=0.1.1
+
+RUN sudo dnf install -y --setopt=install_weak_deps=False \
+        cargo \
+        rustc \
+        gcc \
+        git \
+    && sudo dnf clean all \
+    && sudo mkdir -p /opt/symtools /opt/cargo \
+    && sudo chown -R "$(id -u):$(id -g)" /opt/symtools /opt/cargo
+
+ENV CARGO_HOME=/opt/cargo
+
+RUN cargo install --locked --root /opt/symtools \
+        --git https://github.com/symworx/symjump \
+        --tag "v${SJMP_VERSION}" --bin sjmp \
+    && cargo install --locked --root /opt/symtools \
+        --git https://github.com/symworx/symkit \
+        --tag "v${SYMKIT_VERSION}" --bin symkit \
+    && cargo install --locked --root /opt/symtools \
+        --git https://github.com/symworx/symcourse \
+        --tag "v${SYMCOURSE_VERSION}" --bin symcourse \
+    && cargo install --locked --root /opt/symtools \
+        --git https://github.com/symworx/symproject \
+        --tag "v${SYMPROJECT_VERSION}" --bin symproject \
+    && rm -rf /opt/cargo
+
+FROM localhost/base:latest
+
+# gh auth login --clipboard writes the device code with wl-copy when
+# WAYLAND_DISPLAY is set, otherwise xclip, then xsel. toolbox run
+# forwards the host Wayland display, so the helpers have to be in here.
+#
+# neovim reads ~/.config/nvim from the mounted home. vi in this image
+# is vim-minimal and cannot load that config. Do not add neovim to the
+# host-wrapper list. The host keeps its own editor package.
+RUN sudo dnf install -y --setopt=install_weak_deps=False \
+        butane \
+        coreos-installer \
+        htop \
+        lynx \
+        nmap \
+        pwgen \
+        gh \
+        neovim \
+        wl-clipboard \
+        xclip \
+        xsel \
+    && sudo dnf clean all
+
+COPY --from=build /opt/symtools/bin /tmp/symtools
+
+# /usr/bin is on sudo's secure_path, so the toolbox user and root both
+# run these binaries. The drop-in lets wheel invoke them with sudo -n.
+RUN sudo install -m 0755 \
+        /tmp/symtools/sjmp \
+        /tmp/symtools/symkit \
+        /tmp/symtools/symcourse \
+        /tmp/symtools/symproject \
+        /usr/bin/ \
+    && sudo rm -rf /tmp/symtools \
+    && printf '%s\n' '%wheel ALL=(ALL) NOPASSWD: /usr/bin/butane, /usr/bin/coreos-installer, /usr/bin/htop, /usr/bin/lynx, /usr/bin/nmap, /usr/bin/pwgen, /usr/bin/gh, /usr/bin/sjmp, /usr/bin/symkit, /usr/bin/symcourse, /usr/bin/symproject' \
+        | sudo tee /etc/sudoers.d/systools >/dev/null \
+    && sudo chmod 440 /etc/sudoers.d/systools \
+    && sudo visudo -cf /etc/sudoers.d/systools

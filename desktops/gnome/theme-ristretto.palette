@@ -1,0 +1,54 @@
+# Theme Ristretto — Ptyxis palette
+# Colors from Omarchy themes/ristretto/colors.toml.
+# Warm dark canvas, coral accent. Light and Dark sections match
+# so picking this palette pins it.
+# https://github.com/omacom/omarchy/blob/master/themes/ristretto/colors.toml
+
+[Palette]
+Name=Theme Ristretto
+
+[Light]
+Foreground=#E6D9DB
+Background=#2C2525
+Cursor=#C3B7B8
+TitlebarForeground=#E6D9DB
+TitlebarBackground=#403E41
+Color0=#72696A
+Color1=#FD6883
+Color2=#ADDA78
+Color3=#F9CC6C
+Color4=#F38D70
+Color5=#A8A9EB
+Color6=#85DACC
+Color7=#E6D9DB
+Color8=#948A8B
+Color9=#FF8297
+Color10=#C8E292
+Color11=#FCD675
+Color12=#F8A788
+Color13=#BEBFFD
+Color14=#9BF1E1
+Color15=#F1E5E7
+
+[Dark]
+Foreground=#E6D9DB
+Background=#2C2525
+Cursor=#C3B7B8
+TitlebarForeground=#E6D9DB
+TitlebarBackground=#403E41
+Color0=#72696A
+Color1=#FD6883
+Color2=#ADDA78
+Color3=#F9CC6C
+Color4=#F38D70
+Color5=#A8A9EB
+Color6=#85DACC
+Color7=#E6D9DB
+Color8=#948A8B
+Color9=#FF8297
+Color10=#C8E292
+Color11=#FCD675
+Color12=#F8A788
+Color13=#BEBFFD
+Color14=#9BF1E1
+Color15=#F1E5E7

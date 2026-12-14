@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for Node development 
+# ========================================================= #
+
+FROM localhost/base:latest
+
+# Core build tools + Node.js + common native deps
+RUN sudo dnf install -y \
+    make \
+    automake \
+    gcc \
+    gcc-c++ \
+    bash-completion \
+    git \
+    python3.14 \
+    pkg-config \
+    nodejs \
+    npm \
+    && sudo dnf clean all
+
+# node-gyp uses this, not the system python (3.15).
+ENV PYTHON=/usr/bin/python3.14

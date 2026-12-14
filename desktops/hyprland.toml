@@ -1,0 +1,125 @@
+# Hyprland session files that live in this repo. symboot desktop hyprland
+# copies them. It does not layer the desktop packages and it does not reboot.
+id = "hyprland"
+variant_id = "any"
+
+[[copy]]
+src = "desktops/hyprland/config/hypr"
+dest = ".config/hypr"
+
+[[copy]]
+src = "desktops/hyprland/config/hypr/backgrounds/mandelbrot.png"
+dest = ".config/hypr/backgrounds/mandelbrot-source.png"
+if_missing = true
+
+[[copy]]
+src = "desktops/hyprland/config/mako"
+dest = ".config/mako"
+
+[[copy]]
+src = "desktops/hyprland/config/xdg-desktop-portal"
+dest = ".config/xdg-desktop-portal"
+
+[[copy]]
+src = "desktops/hyprland/bin"
+dest = ".local/bin"
+
+[[copy]]
+src = "desktops/waybar/config.jsonc"
+dest = ".config/waybar/config.jsonc"
+
+[[copy]]
+src = "desktops/waybar/style.css"
+dest = ".config/waybar/style.css"
+
+[[copy]]
+src = "desktops/waybar/usage.jsonc"
+dest = ".config/waybar/usage.jsonc"
+
+[[copy]]
+src = "desktops/waybar/usage.css"
+dest = ".config/waybar/usage.css"
+
+[[copy]]
+src = "desktops/waybar/icons"
+dest = ".config/waybar/icons"
+
+[[copy]]
+src = "desktops/waybar/icon-sets"
+dest = ".config/waybar/icon-sets"
+
+[[copy]]
+src = "desktops/waybar/rofi/purple.rasi"
+dest = ".config/rofi/purple.rasi"
+
+[[copy]]
+src = "desktops/waybar/gtk/desk-purple.css"
+dest = ".local/share/themes/DeskPurple/gtk-4.0/gtk.css"
+
+[[copy]]
+src = "desktops/waybar/bin/volume-mixer"
+dest = ".local/bin/volume-mixer"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-launch"
+dest = ".local/bin/waybar-launch"
+
+[[copy]]
+src = "desktops/waybar/bin/menu-keys"
+dest = ".local/bin/menu-keys"
+
+[[copy]]
+src = "desktops/waybar/bin/desktop-background"
+dest = ".local/bin/desktop-background"
+
+[[copy]]
+src = "desktops/waybar/bin/bar-tools"
+dest = ".local/bin/bar-tools"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-gpu"
+dest = ".local/bin/waybar-gpu"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-cores"
+dest = ".local/bin/waybar-cores"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-privacy"
+dest = ".local/bin/waybar-privacy"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-wifi"
+dest = ".local/bin/waybar-wifi"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-bluetooth"
+dest = ".local/bin/waybar-bluetooth"
+
+[[copy]]
+src = "desktops/waybar/bin/spotify-now"
+dest = ".local/bin/spotify-now"
+
+[[copy]]
+src = "desktops/waybar/bin/emacs-launch"
+dest = ".local/bin/emacs-launch"
+
+[[copy]]
+src = "desktops/waybar/bin/usage-bar"
+dest = ".local/bin/usage-bar"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-menu"
+dest = ".local/bin/waybar-menu"
+
+[[copy]]
+src = "desktops/sway/bin/kbd-backlight"
+dest = ".local/bin/kbd-backlight"
+
+[[copy]]
+src = "desktops/sway/bin/volume-osd"
+dest = ".local/bin/volume-osd"
+
+[[copy]]
+src = "desktops/sway/bin/brightness-osd"
+dest = ".local/bin/brightness-osd"

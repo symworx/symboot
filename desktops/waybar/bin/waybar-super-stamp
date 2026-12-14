@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Remember the last Super chord so a Super tap can be told from Super+key.
+# The release bind for Super also emits a binding event. Ignore that, or a
+# tap would look like a chord and the menu would never open.
+set -euo pipefail
+
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+stamp="${runtime}/waybar-last-bind"
+lock="${runtime}/waybar-super-stamp.lock"
+
+exec 9>"$lock"
+flock -n 9 || exit 0
+
+stdbuf -oL swaymsg -t subscribe -m '["binding"]' \
+    | jq -r --unbuffered '
+        select((.binding.symbol != "Super_L") and (.binding.symbol != "Super_R"))
+        | select((.binding.command // "" | tostring | contains("waybar-launch")) | not)
+        | select(.binding.event_state_mask | index("Mod4"))
+        | "stamp"
+      ' \
+    | while read -r _; do
+        printf '%s\n' "$(date +%s%N)" >"${stamp}.tmp"
+        mv -f "${stamp}.tmp" "$stamp"
+    done

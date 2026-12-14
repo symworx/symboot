@@ -1,0 +1,55 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for Ruby on Rails development
+#
+# Fedora 45 "Ruby on Rails" comps group (id rubyonrails).
+# Ruby, Rails, and Node.js 26 follow the toolbox tag.
+# They are not a separate pin.
+#
+# The group ships /usr/bin/node-26. nodejs26-bin adds /usr/bin/node.
+# SQLite is the Rails 8 default. libpq and psql are included so an
+# app can use Postgres. postgresql-server is not installed.
+# ========================================================= #
+
+FROM localhost/base:latest
+
+# Weak deps pull Node.js docs and full locale data. chromedriver is
+# named below so system tests still have a driver.
+RUN sudo dnf group install -y --setopt=install_weak_deps=False rubyonrails \
+    && sudo dnf install -y --setopt=install_weak_deps=False \
+        nodejs26-bin \
+        nodejs26-npm \
+        nodejs26-npm-bin \
+        chromedriver \
+        \
+        gcc \
+        gcc-c++ \
+        make \
+        redhat-rpm-config \
+        patch \
+        git \
+        curl \
+        bash-completion \
+        \
+        sqlite \
+        sqlite-devel \
+        libpq \
+        libpq-devel \
+        postgresql \
+        \
+        openssl-devel \
+        libyaml-devel \
+        libffi-devel \
+        readline-devel \
+        zlib-devel \
+        libxml2-devel \
+        shared-mime-info \
+        vips \
+    && sudo dnf clean all \
+    && ruby --version \
+    && rails --version \
+    && node --version \
+    && npm --version \
+    && psql --version

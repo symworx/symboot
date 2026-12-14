@@ -1,0 +1,39 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for dev-quarto (Quarto + Reveal authoring)
+# ========================================================= #
+
+FROM localhost/base:latest
+
+ARG QUARTO_VERSION=1.11.9
+
+RUN sudo dnf install -y \
+    git \
+    gh \
+    curl \
+    wget \
+    tar \
+    gzip \
+    ca-certificates \
+    unzip \
+    ripgrep \
+    bash-completion \
+    && sudo dnf clean all
+
+# Official Quarto tarball (not the Fedora rpm). Pandoc ships inside.
+RUN set -eux; \
+    arch="$(uname -m)"; \
+    case "${arch}" in \
+      x86_64)  qarch=amd64 ;; \
+      aarch64) qarch=arm64 ;; \
+      *) echo "unsupported arch: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/quarto.tar.gz \
+      "https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${qarch}.tar.gz"; \
+    mkdir -p /opt/quarto; \
+    tar -xzf /tmp/quarto.tar.gz -C /opt/quarto --strip-components=1; \
+    ln -s /opt/quarto/bin/quarto /usr/local/bin/quarto; \
+    rm -f /tmp/quarto.tar.gz; \
+    quarto --version

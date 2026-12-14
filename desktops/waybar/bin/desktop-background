@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Desktop theme. The picture and the bar share one id.
+# Ristretto is the dark Omarchy canvas with five vertical bars.
+# Mandelbrot is the fractal picture and a dark blue bar.
+# Midnight is a dark grey field with a lighter grey bar.
+# An unknown saved id falls back to Mandelbrot.
+# When Look → Lock is Desktop, the lock shows this picture.
+# Match theme follows this id. Green rain and Coffee break stay put.
+#
+#   desktop-background next
+#   desktop-background prev
+#   desktop-background set midnight
+#   desktop-background apply-saved
+#   desktop-background list
+#   desktop-background path
+set -euo pipefail
+
+ids=(ristretto mandelbrot midnight)
+labels=(Ristretto Mandelbrot Midnight)
+
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/backgrounds"
+state_dir="${XDG_CONFIG_HOME:-$HOME/.config}/desktop"
+state_file="$state_dir/background"
+hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+
+label_for() {
+    local i
+    for i in "${!ids[@]}"; do
+        if [[ "${ids[$i]}" == "$1" ]]; then
+            printf '%s' "${labels[$i]}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+path_for() {
+    case "$1" in
+        mandelbrot) printf '%s' "$data_dir/mandelbrot.png" ;;
+        ristretto) printf '%s' "$data_dir/fill-ristretto.png" ;;
+        midnight) printf '%s' "$data_dir/fill-midnight.png" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Hyprland paints hue onto its own Mandelbrot. The fills are shared.
+hypr_path() {
+    if [[ "$1" == mandelbrot && -f "$hypr_dir/backgrounds/mandelbrot.png" ]]; then
+        printf '%s' "$hypr_dir/backgrounds/mandelbrot.png"
+        return 0
+    fi
+    path_for "$1"
+}
+
+current_id() {
+    local id=""
+    if [[ -f "$state_file" ]]; then
+        id="$(<"$state_file")"
+    fi
+    label_for "$id" >/dev/null 2>&1 || id="mandelbrot"
+    printf '%s' "$id"
+}
+
+index_of() {
+    local i
+    for i in "${!ids[@]}"; do
+        if [[ "${ids[$i]}" == "$1" ]]; then
+            printf '%s' "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Vertical fill with a little left-to-right drift. Midnight's field is
+# darker than the grey bar, so the taskbar stays the lighter strip.
+write_fill() {
+    local dest="$1" top="$2" bottom="$3"
+    mkdir -p "$(dirname "$dest")"
+    python3 - "$dest" "$top" "$bottom" <<'PY'
+import struct, sys, zlib
+dest, top, bottom = sys.argv[1:]
+
+def rgb(hex_color):
+    hex_color = hex_color.lstrip("#")
+    return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+
+def mix(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+a, b = rgb(top), rgb(bottom)
+w, h = 1920, 1200
+raw = bytearray()
+for y in range(h):
+    raw.append(0)
+    row = bytearray()
+    for x in range(w):
+        t = (y / (h - 1)) * 0.86 + (x / (w - 1)) * 0.14
+        row.extend(mix(a, b, t))
+    raw.extend(row)
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+with open(dest, "wb") as handle:
+    handle.write(png)
+PY
+}
+
+# Ristretto canvas is #2C2525. Five full-height bars sit in the middle
+# 20% of the width, with a gap of half a bar between them. Left to right:
+# a brown-orange mixed from the canvas and the accent, a warmer step of
+# that mix, the accent orange, yellow, and bright yellow.
+write_ristretto() {
+    local dest="$1"
+    mkdir -p "$(dirname "$dest")"
+    python3 - "$dest" <<'PY'
+import struct, sys, zlib
+dest = sys.argv[1]
+
+def rgb(hex_color):
+    hex_color = hex_color.lstrip("#")
+    return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+
+backdrop = rgb("#2C2525")
+# #784D42 and #935B4C are the canvas mixed toward accent #F38D70.
+# Then the accent, yellow #F9CC6C, and bright yellow #FCD675.
+shades = [rgb(color) for color in ("#784D42", "#935B4C", "#F38D70", "#F9CC6C", "#FCD675")]
+w, h = 1920, 1200
+span = round(w * 0.20)
+left = (w - span) // 2
+# 14 units across the band: two per bar, one per gap. The gap is half a bar.
+units = (0, 0, None, 1, 1, None, 2, 2, None, 3, 3, None, 4, 4)
+raw = bytearray()
+for _y in range(h):
+    raw.append(0)
+    row = bytearray()
+    for x in range(w):
+        if x < left or x >= left + span:
+            row.extend(backdrop)
+        else:
+            shade = units[(x - left) * len(units) // span]
+            row.extend(backdrop if shade is None else shades[shade])
+    raw.extend(row)
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+with open(dest, "wb") as handle:
+    handle.write(png)
+PY
+}
+
+ensure_file() {
+    local id="$1" path
+    path="$(path_for "$id")"
+    case "$id" in
+        midnight) write_fill "$path" "#1C1C20" "#101012" ;;
+        ristretto) write_ristretto "$path" ;;
+        mandelbrot)
+            [[ -f "$path" ]] || return 1
+            ;;
+    esac
+    [[ -f "$path" ]]
+}
+
+rewrite_path() {
+    local file="$1" path="$2" tmp
+    [[ -f "$file" ]] || return 0
+    tmp="$(mktemp)"
+    awk -v path="$path" '
+        /^[[:space:]]*path[[:space:]]*=/ { sub(/=.*/, "= " path); print; next }
+        { print }
+    ' "$file" >"$tmp"
+    mv "$tmp" "$file"
+}
+
+apply_live() {
+    local id="$1" path hypr
+    path="$(path_for "$id")"
+    hypr="$(hypr_path "$id")"
+    if [[ -n "${SWAYSOCK:-}" ]] && command -v swaymsg >/dev/null 2>&1; then
+        swaymsg -- output '*' bg "$path" fill >/dev/null
+    fi
+    rewrite_path "$hypr_dir/hyprpaper.conf" "$hypr"
+    # The lock picture belongs to lock-rain. This updates it only when
+    # Look → Lock is Desktop, via the sync call in apply_id.
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprpaper >/dev/null 2>&1; then
+        pkill -x hyprpaper >/dev/null 2>&1 || true
+        hyprpaper >/dev/null 2>&1 &
+        disown || true
+    fi
+}
+
+notify_choice() {
+    local id="$1"
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send --app-name="Desktop" --expire-time=1500 \
+            "Background" "$(label_for "$id")" >/dev/null 2>&1 || true
+    fi
+    printf '%s\n' "$(label_for "$id")"
+}
+
+# Emacs keeps its own theme. This tells a running server the desk changed.
+follow_desk_emacs() {
+    command -v emacsclient >/dev/null 2>&1 || return 0
+    emacsclient -e '(when (fboundp '\''my/follow-desk-theme) (my/follow-desk-theme))' \
+        >/dev/null 2>&1 || true
+}
+
+save_id() {
+    mkdir -p "$state_dir"
+    printf '%s\n' "$1" >"$state_file"
+}
+
+apply_id() {
+    local id="$1" quiet="${2:-}"
+    label_for "$id" >/dev/null
+    ensure_file "$id"
+    apply_live "$id"
+    save_id "$id"
+    follow_desk_emacs
+    # The bar, menus, and notifications follow this desktop theme.
+    # Match theme repaints from the bar id. A pinned lock picture stays put,
+    # except Desktop, which syncs to this file.
+    local tools="${HOME}/.local/bin/bar-tools"
+    if [[ -x "$tools" ]]; then
+        "$tools" chrome apply "$id" >/dev/null 2>&1 || true
+    fi
+    if [[ -x "${HOME}/.local/bin/lock-rain" ]]; then
+        "${HOME}/.local/bin/lock-rain" sync || true
+    fi
+    if [[ "$quiet" != quiet ]]; then
+        notify_choice "$id"
+    fi
+}
+
+cmd="${1:-next}"
+case "$cmd" in
+    list)
+        cur="$(current_id)"
+        for id in "${ids[@]}"; do
+            mark=" "
+            [[ "$id" == "$cur" ]] && mark="*"
+            printf '%s %s\n' "$mark" "$(label_for "$id")"
+        done
+        ;;
+    current)
+        current_id
+        printf '\n'
+        ;;
+    path)
+        id="$(current_id)"
+        ensure_file "$id" || true
+        printf '%s\n' "$(path_for "$id")"
+        ;;
+    hypr-path)
+        id="$(current_id)"
+        ensure_file "$id" || true
+        printf '%s\n' "$(hypr_path "$id")"
+        ;;
+    apply-saved)
+        [[ -f "$state_file" ]] || exit 0
+        apply_id "$(current_id)" quiet
+        ;;
+    next|prev)
+        cur="$(current_id)"
+        i="$(index_of "$cur")"
+        n="${#ids[@]}"
+        if [[ "$cmd" == next ]]; then
+            i=$(( (i + 1) % n ))
+        else
+            i=$(( (i - 1 + n) % n ))
+        fi
+        apply_id "${ids[$i]}"
+        ;;
+    set)
+        apply_id "${2:-}"
+        ;;
+    *)
+        echo "Usage: $0 [next|prev|list|current|path|hypr-path|apply-saved|set ristretto|mandelbrot|midnight]" >&2
+        exit 2
+        ;;
+esac

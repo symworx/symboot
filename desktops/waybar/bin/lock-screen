@@ -1,0 +1,1648 @@
+#!/usr/bin/env python3
+"""Lock screen: the chosen picture, a clock and date, and a bottom row.
+
+Log out, Reboot, and Shutdown sit across the bottom. Each one asks for a
+second click. The password unlocks. swaylock cannot draw this, so this
+client locks the session itself.
+
+A dead client leaves the session locked. From a tty: Ctrl+Alt+F2, then
+`pkill -USR1 lock-screen`. Do not run this against the live display to test.
+`--check` only talks to Wayland. `--preview` only writes a picture.
+"""
+
+import ctypes
+import datetime
+import errno
+import mmap
+import os
+import pwd
+import queue
+import select
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+KEEP = []
+XRGB8888 = 1
+BTN_LEFT = 0x110
+KEY_BACKSPACE = 0xFF08
+KEY_RETURN = 0xFF0D
+KEY_KP_ENTER = 0xFF8D
+KEY_ESCAPE = 0xFF1B
+PAM_SUCCESS = 0
+PAM_PROMPT_ECHO_OFF = 1
+PAM_PROMPT_ECHO_ON = 2
+BAR_H = 76
+RING_R = 86
+RING_T = 10
+FONT = "Adwaita Sans"
+ACTIONS = (
+    ("logout", "Log out", "Log out?"),
+    ("reboot", "Reboot", "Reboot?"),
+    ("shutdown", "Shutdown", "Shutdown?"),
+)
+
+
+def log(message):
+    sys.stderr.write(str(message) + "\n")
+    sys.stderr.flush()
+
+
+class WlMessage(ctypes.Structure):
+    pass
+
+
+class WlInterface(ctypes.Structure):
+    pass
+
+
+WlMessage._fields_ = [
+    ("name", ctypes.c_char_p),
+    ("signature", ctypes.c_char_p),
+    ("types", ctypes.c_void_p),
+]
+WlInterface._fields_ = [
+    ("name", ctypes.c_char_p),
+    ("version", ctypes.c_int),
+    ("method_count", ctypes.c_int),
+    ("methods", ctypes.POINTER(WlMessage)),
+    ("event_count", ctypes.c_int),
+    ("events", ctypes.POINTER(WlMessage)),
+]
+
+
+class WlArray(ctypes.Structure):
+    _fields_ = [
+        ("size", ctypes.c_size_t),
+        ("alloc", ctypes.c_size_t),
+        ("data", ctypes.c_void_p),
+    ]
+
+
+class Timespec(ctypes.Structure):
+    _fields_ = [("tv_sec", ctypes.c_long), ("tv_nsec", ctypes.c_long)]
+
+
+class PamMessage(ctypes.Structure):
+    _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+
+class PamResponse(ctypes.Structure):
+    _fields_ = [("resp", ctypes.c_char_p), ("resp_retcode", ctypes.c_int)]
+
+
+PAM_CONV = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.POINTER(PamMessage)),
+    ctypes.POINTER(ctypes.POINTER(PamResponse)),
+    ctypes.c_void_p,
+)
+
+
+class PamConv(ctypes.Structure):
+    _fields_ = [("conv", PAM_CONV), ("appdata", ctypes.c_void_p)]
+
+
+def load_wayland():
+    lib = ctypes.CDLL("libwayland-client.so.0", use_errno=True)
+    for name in (
+        "wl_display_connect",
+        "wl_display_disconnect",
+        "wl_display_roundtrip",
+        "wl_display_dispatch_timeout",
+        "wl_display_flush",
+        "wl_display_get_error",
+        "wl_proxy_marshal",
+        "wl_proxy_marshal_constructor",
+        "wl_proxy_marshal_constructor_versioned",
+        "wl_proxy_add_listener",
+        "wl_proxy_destroy",
+    ):
+        fn = getattr(lib, name)
+        fn.restype = ctypes.c_void_p if "constructor" in name or name.endswith("connect") else ctypes.c_int
+    lib.wl_display_connect.argtypes = [ctypes.c_char_p]
+    lib.wl_display_disconnect.argtypes = [ctypes.c_void_p]
+    lib.wl_display_roundtrip.argtypes = [ctypes.c_void_p]
+    lib.wl_display_flush.argtypes = [ctypes.c_void_p]
+    lib.wl_display_get_error.argtypes = [ctypes.c_void_p]
+    lib.wl_display_dispatch_timeout.argtypes = [ctypes.c_void_p, ctypes.POINTER(Timespec)]
+    lib.wl_proxy_add_listener.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    lib.wl_proxy_destroy.argtypes = [ctypes.c_void_p]
+    return lib
+
+
+def real_interface(lib, name):
+    iface = WlInterface.in_dll(lib, name)
+    KEEP.append(iface)
+    return iface
+
+
+def make_message(name, signature, type_ifaces):
+    message = WlMessage()
+    message._name = name.encode()
+    message._signature = signature.encode()
+    message.name = message._name
+    message.signature = message._signature
+    if type_ifaces:
+        types = (ctypes.POINTER(WlInterface) * len(type_ifaces))()
+        for index, iface in enumerate(type_ifaces):
+            if iface is None:
+                types[index] = ctypes.POINTER(WlInterface)()
+            else:
+                types[index] = ctypes.pointer(iface)
+        message._types = types
+        message.types = ctypes.cast(types, ctypes.c_void_p)
+    KEEP.append(message)
+    return message
+
+
+def build_lock_interfaces(lib):
+    surface = real_interface(lib, "wl_surface_interface")
+    output = real_interface(lib, "wl_output_interface")
+    lock_surface = WlInterface()
+    lock = WlInterface()
+    manager = WlInterface()
+    KEEP.extend((lock_surface, lock, manager))
+    lock_surface_requests = [
+        make_message("destroy", "", []),
+        make_message("ack_configure", "u", []),
+    ]
+    lock_surface_events = [make_message("configure", "uuu", [])]
+    fill_interface(lock_surface, "ext_session_lock_surface_v1", lock_surface_requests, lock_surface_events)
+    lock_requests = [
+        make_message("destroy", "", []),
+        make_message("get_lock_surface", "noo", [lock_surface, surface, output]),
+        make_message("unlock_and_destroy", "", []),
+    ]
+    lock_events = [
+        make_message("locked", "", []),
+        make_message("finished", "", []),
+    ]
+    fill_interface(lock, "ext_session_lock_v1", lock_requests, lock_events)
+    manager_requests = [
+        make_message("destroy", "", []),
+        make_message("lock", "n", [lock]),
+    ]
+    fill_interface(manager, "ext_session_lock_manager_v1", manager_requests, [])
+    return manager, lock, lock_surface
+
+
+def fill_interface(iface, name, requests, events):
+    iface._name = name.encode()
+    iface.name = iface._name
+    iface.version = 1
+    methods = (WlMessage * len(requests))(*requests)
+    iface._methods = methods
+    iface.methods = methods
+    iface.method_count = len(requests)
+    if events:
+        event_array = (WlMessage * len(events))(*events)
+        iface._events = event_array
+        iface.events = event_array
+        iface.event_count = len(events)
+    else:
+        iface.events = ctypes.POINTER(WlMessage)()
+        iface.event_count = 0
+
+
+def listen(session, proxy, specs):
+    slots = (ctypes.c_void_p * len(specs))()
+    callbacks = []
+    for index, (factory, function) in enumerate(specs):
+        callback = factory(function)
+        callbacks.append(callback)
+        slots[index] = ctypes.cast(callback, ctypes.c_void_p)
+    session.keep.append((callbacks, slots))
+    if session.lib.wl_proxy_add_listener(proxy, slots, None) != 0:
+        raise RuntimeError("could not listen to a wayland object")
+
+
+def noop(*_args):
+    return None
+
+
+CB0 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+CB_U = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+CB_I = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32)
+CB_S = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)
+CB_UU = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32
+)
+CB_UUU = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32
+)
+CB_UUUU = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+)
+CB_ERROR = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p
+)
+CB_KEYMAP = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32
+)
+CB_ENTER_KEYS = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(WlArray)
+)
+CB_LEAVE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+CB_MODS = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+)
+CB_II = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32)
+CB_PENTER = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32
+)
+CB_MOTION = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32
+)
+CB_AXIS = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32
+)
+CB_GEOM = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_int32,
+)
+CB_MODE = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32
+)
+CB_OBJ = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def fixed(value):
+    return value / 256.0
+
+
+def as_proxy(value):
+    if isinstance(value, ctypes.c_void_p):
+        return value
+    return ctypes.c_void_p(value)
+
+
+def marshal(lib, proxy, opcode, *args):
+    lib.wl_proxy_marshal(as_proxy(proxy), ctypes.c_uint32(opcode), *args)
+
+
+def constructor(lib, proxy, opcode, interface, *args):
+    created = lib.wl_proxy_marshal_constructor(
+        as_proxy(proxy),
+        ctypes.c_uint32(opcode),
+        ctypes.byref(interface),
+        ctypes.c_void_p(0),
+        *args,
+    )
+    if not created:
+        raise RuntimeError("wayland constructor failed")
+    return created
+
+
+def bind(lib, registry, name, interface, version):
+    created = lib.wl_proxy_marshal_constructor_versioned(
+        as_proxy(registry),
+        ctypes.c_uint32(0),
+        ctypes.byref(interface),
+        ctypes.c_uint32(version),
+        ctypes.c_uint32(name),
+        interface.name,
+        ctypes.c_uint32(version),
+        ctypes.c_void_p(0),
+    )
+    if not created:
+        raise RuntimeError("wayland bind failed for %s" % interface.name)
+    return created
+
+
+def destroy_proxy(lib, proxy, opcode=None):
+    if opcode is not None:
+        marshal(lib, proxy, opcode)
+    lib.wl_proxy_destroy(proxy)
+
+
+class ShmBuffer:
+    def __init__(self, lib, shm, pool_iface, buffer_iface, width, height, stride, fmt=XRGB8888):
+        self.lib = lib
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.busy = False
+        self.size = stride * height
+        self.fd = os.memfd_create("lock-screen")
+        os.ftruncate(self.fd, self.size)
+        self.mem = mmap.mmap(self.fd, self.size)
+        self.pool = constructor(
+            lib, shm, 0, pool_iface, ctypes.c_int(self.fd), ctypes.c_int32(self.size)
+        )
+        self.proxy = constructor(
+            lib,
+            self.pool,
+            0,
+            buffer_iface,
+            ctypes.c_int32(0),
+            ctypes.c_int32(width),
+            ctypes.c_int32(height),
+            ctypes.c_int32(stride),
+            ctypes.c_uint32(fmt),
+        )
+
+    def close(self):
+        destroy_proxy(self.lib, self.proxy, 0)
+        destroy_proxy(self.lib, self.pool, 1)
+        self.mem.close()
+        os.close(self.fd)
+
+
+def background_path():
+    config = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    path = os.path.join(config, "swaylock", "config")
+    chosen = ""
+    try:
+        for line in open(path, encoding="utf-8"):
+            stripped = line.strip()
+            if stripped.startswith("image="):
+                chosen = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        chosen = ""
+    if not chosen:
+        chosen = "~/.local/share/backgrounds/glyph-rain.png"
+    chosen = chosen.replace("$HOME", os.path.expanduser("~"))
+    return os.path.expanduser(chosen)
+
+
+def load_background():
+    import cairo
+
+    path = background_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        return cairo.ImageSurface.create_from_png(path)
+    except Exception:
+        log("could not read %s" % path)
+        return None
+
+
+def round_rect(ctx, x, y, width, height, radius):
+    ctx.new_sub_path()
+    ctx.arc(x + width - radius, y + radius, radius, -1.5708, 0)
+    ctx.arc(x + width - radius, y + height - radius, radius, 0, 1.5708)
+    ctx.arc(x + radius, y + height - radius, radius, 1.5708, 3.1416)
+    ctx.arc(x + radius, y + radius, radius, 3.1416, 4.7124)
+    ctx.close_path()
+
+
+def open_xkb():
+    """Bind libxkbcommon with full pointer widths.
+
+    A c_void_p result is a Python int. Without argtypes, ctypes passes that
+    int as a 32-bit value and xkb_context_ref crashes on this machine.
+    """
+    xkb = ctypes.CDLL("libxkbcommon.so.0")
+    pointer = ctypes.c_void_p
+    u32 = ctypes.c_uint32
+    xkb.xkb_context_new.argtypes = [ctypes.c_int]
+    xkb.xkb_context_new.restype = pointer
+    xkb.xkb_context_unref.argtypes = [pointer]
+    xkb.xkb_context_unref.restype = None
+    xkb.xkb_keymap_new_from_string.argtypes = [pointer, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+    xkb.xkb_keymap_new_from_string.restype = pointer
+    xkb.xkb_keymap_unref.argtypes = [pointer]
+    xkb.xkb_keymap_unref.restype = None
+    xkb.xkb_state_new.argtypes = [pointer]
+    xkb.xkb_state_new.restype = pointer
+    xkb.xkb_state_unref.argtypes = [pointer]
+    xkb.xkb_state_unref.restype = None
+    xkb.xkb_state_update_mask.argtypes = [pointer, u32, u32, u32, u32, u32, u32]
+    xkb.xkb_state_update_mask.restype = ctypes.c_int
+    xkb.xkb_state_update_key.argtypes = [pointer, u32, ctypes.c_int]
+    xkb.xkb_state_update_key.restype = ctypes.c_int
+    xkb.xkb_state_key_get_one_sym.argtypes = [pointer, u32]
+    xkb.xkb_state_key_get_one_sym.restype = u32
+    xkb.xkb_state_key_get_utf8.argtypes = [pointer, u32, ctypes.c_char_p, ctypes.c_size_t]
+    xkb.xkb_state_key_get_utf8.restype = ctypes.c_int
+    xkb.xkb_state_mod_name_is_active.argtypes = [pointer, ctypes.c_char_p, ctypes.c_int]
+    xkb.xkb_state_mod_name_is_active.restype = ctypes.c_int
+    xkb.xkb_keymap_new_from_names.argtypes = [pointer, ctypes.c_void_p, ctypes.c_int]
+    xkb.xkb_keymap_new_from_names.restype = pointer
+    return xkb
+
+
+def keymap_bytes(fd, size):
+    """The keymap fd is left at the end of the file. mmap reads the bytes; read() does not."""
+    mapped = mmap.mmap(fd, size, prot=mmap.PROT_READ, flags=mmap.MAP_PRIVATE)
+    try:
+        return mapped[:size].split(b"\x00", 1)[0]
+    finally:
+        mapped.close()
+
+
+def paint_text(ctx, text, size, color, x, y, width, align="center"):
+    import cairo
+    import gi
+
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
+
+    layout = PangoCairo.create_layout(ctx)
+    font = Pango.FontDescription()
+    font.set_family(FONT)
+    font.set_absolute_size(size * Pango.SCALE)
+    layout.set_font_description(font)
+    layout.set_width(int(width * Pango.SCALE))
+    if align == "center":
+        layout.set_alignment(Pango.Alignment.CENTER)
+    else:
+        layout.set_alignment(Pango.Alignment.LEFT)
+    layout.set_text(text, -1)
+    ctx.set_source_rgba(*color)
+    ctx.move_to(x, y)
+    PangoCairo.show_layout(ctx, layout)
+    return layout.get_pixel_size()
+
+
+def clock_text(now):
+    import locale
+
+    try:
+        locale.setlocale(locale.LC_TIME, "")
+        pattern = locale.nl_langinfo(locale.T_FMT)
+    except (locale.Error, AttributeError):
+        pattern = "%r"
+    if "%I" in pattern or "%r" in pattern or "%p" in pattern:
+        clock = now.strftime("%-I:%M %p")
+    else:
+        clock = now.strftime("%H:%M")
+    date = now.strftime("%A, %B %-d")
+    return clock, date
+
+
+def layout(width, height, armed):
+    ring = RING_R if height >= 760 else 58
+    clock_h = 52 if height >= 760 else 40
+    date_h = 22
+    gap = 18
+    block = clock_h + gap + ring * 2 + gap + 10 + date_h
+    area_h = max(1, height - BAR_H)
+    top = max(20, (area_h - block) / 2)
+    circle_cy = top + clock_h + gap + ring
+    ui = {
+        "clock": {"x": 0, "y": top, "w": width, "h": clock_h, "size": 52 if height >= 760 else 36},
+        "date": {
+            "x": 0,
+            "y": circle_cy + ring + gap + 10,
+            "w": width,
+            "h": date_h,
+            "size": 20 if height >= 760 else 16,
+        },
+        "circle": {"cx": width / 2, "cy": circle_cy, "r": ring, "thick": RING_T},
+    }
+    gap_x = 16
+    margin = 28
+    avail = width - margin * 2
+    button_w = min(210, (avail - gap_x * 2) / 3)
+    button_h = 38
+    group_w = button_w * 3 + gap_x * 2
+    x = (width - group_w) / 2
+    y = height - BAR_H + (BAR_H - button_h) / 2
+    buttons = []
+    for index, (action, label, confirm) in enumerate(ACTIONS):
+        buttons.append(
+            {
+                "id": action,
+                "label": confirm if armed == action else label,
+                "x": x + index * (button_w + gap_x),
+                "y": y,
+                "w": button_w,
+                "h": button_h,
+            }
+        )
+    return ui, buttons
+
+
+def hit_button(buttons, x, y):
+    for button in buttons:
+        if button["x"] <= x <= button["x"] + button["w"] and button["y"] <= y <= button["y"] + button["h"]:
+            return button["id"]
+    return None
+
+
+def draw(image, width, height, scale, state, now):
+    import cairo
+
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width * scale, height * scale)
+    ctx = cairo.Context(surface)
+    ctx.scale(scale, scale)
+    ctx.set_source_rgb(5 / 255, 8 / 255, 6 / 255)
+    ctx.paint()
+    if image is not None:
+        iw, ih = image.get_width(), image.get_height()
+        cover = max(width / iw, height / ih)
+        ctx.save()
+        ctx.translate((width - iw * cover) / 2, (height - ih * cover) / 2)
+        ctx.scale(cover, cover)
+        ctx.set_source_surface(image, 0, 0)
+        ctx.paint()
+        ctx.restore()
+
+    ui, buttons = layout(width, height, state.armed)
+    clock, date = clock_text(now)
+    paint_text(
+        ctx,
+        clock,
+        ui["clock"]["size"],
+        (0.906, 1, 0.937, 1),
+        ui["clock"]["x"],
+        ui["clock"]["y"],
+        ui["clock"]["w"],
+    )
+    circle = ui["circle"]
+    flashing = state.flash_until and time.monotonic() < state.flash_until
+    if state.checking:
+        ring = (0.451, 0.961, 0.604, 1)
+        inside = (0x1B / 255, 0x12 / 255, 0x28 / 255, 0.92)
+    elif state.message.startswith("Wrong"):
+        ring = (0.941, 0.659, 0.643, 1)
+        inside = (0x2A / 255, 0x14 / 255, 0x18 / 255, 0.92)
+    elif state.chars or flashing:
+        ring = (0.718, 0.969, 0.784, 1) if flashing else (0.455, 0.961, 0.604, 1)
+        inside = (0x1B / 255, 0x12 / 255, 0x28 / 255, 0.92)
+    else:
+        ring = (0.243, 0.561, 0.361, 1)
+        inside = (0x1B / 255, 0x12 / 255, 0x28 / 255, 0.72)
+    ctx.set_source_rgba(*inside)
+    ctx.arc(circle["cx"], circle["cy"], circle["r"] - circle["thick"] / 2, 0, 6.2832)
+    ctx.fill()
+    ctx.set_source_rgba(*ring)
+    ctx.set_line_width(circle["thick"] + (3 if flashing else 0))
+    ctx.arc(circle["cx"], circle["cy"], circle["r"] - circle["thick"] / 2, 0, 6.2832)
+    ctx.stroke()
+    paint_text(
+        ctx,
+        date,
+        ui["date"]["size"],
+        (0.718, 0.969, 0.784, 1),
+        ui["date"]["x"],
+        ui["date"]["y"],
+        ui["date"]["w"],
+    )
+    note = ""
+    note_color = (0.718, 0.969, 0.784, 1)
+    if state.caps and not state.message:
+        note = "Caps"
+        note_color = (0.941, 0.690, 0.353, 1)
+    elif state.message:
+        note = state.message
+        if state.message.startswith("Wrong"):
+            note_color = (0.941, 0.659, 0.643, 1)
+    if note:
+        paint_text(ctx, note, 15, note_color, 0, ui["date"]["y"] + ui["date"]["h"] + 6, width)
+
+    ctx.set_source_rgba(0x12 / 255, 0x0A / 255, 0x18 / 255, 0.94)
+    ctx.rectangle(0, height - BAR_H, width, BAR_H)
+    ctx.fill()
+    ctx.set_source_rgba(0x3E / 255, 0x8F / 255, 0x5C / 255, 0.9)
+    ctx.rectangle(0, height - BAR_H, width, 1)
+    ctx.fill()
+    for button in buttons:
+        armed = state.armed == button["id"]
+        hover = state.hover == button["id"]
+        if armed:
+            fill = (0x24 / 255, 0x30 / 255, 0x28 / 255, 1)
+            edge = (0.718, 0.969, 0.784, 1)
+        elif hover:
+            fill = (0x24 / 255, 0x1A / 255, 0x34 / 255, 1)
+            edge = (0.455, 0.961, 0.604, 1)
+        else:
+            fill = (0x1B / 255, 0x12 / 255, 0x28 / 255, 1)
+            edge = (0.243, 0.561, 0.361, 1)
+        ctx.set_source_rgba(*fill)
+        round_rect(ctx, button["x"], button["y"], button["w"], button["h"], 12)
+        ctx.fill()
+        ctx.set_source_rgba(*edge)
+        round_rect(ctx, button["x"], button["y"], button["w"], button["h"], 12)
+        ctx.set_line_width(2)
+        ctx.stroke()
+        paint_text(
+            ctx,
+            button["label"],
+            16,
+            (0.906, 1, 0.937, 1),
+            button["x"],
+            button["y"] + 10,
+            button["w"],
+        )
+    return surface, buttons
+
+
+class LockState:
+    def __init__(self):
+        self.chars = []
+        self.armed = None
+        self.armed_at = 0
+        self.hover = None
+        self.message = ""
+        self.caps = False
+        self.checking = False
+        self.failures = 0
+        self.flash_until = 0.0
+
+
+def pam_authenticate(password):
+    """Return True when the swaylock PAM stack accepts password."""
+    libpam = ctypes.CDLL("libpam.so.0")
+    libc = ctypes.CDLL(None)
+    libc.malloc.argtypes = [ctypes.c_size_t]
+    libc.malloc.restype = ctypes.c_void_p
+    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    libc.calloc.restype = ctypes.c_void_p
+    libc.strdup.argtypes = [ctypes.c_char_p]
+    libc.strdup.restype = ctypes.c_void_p
+    holder = [password]
+
+    def converse(num_msg, messages, resp_out, _appdata):
+        count = ctypes.sizeof(PamResponse)
+        raw = libc.calloc(num_msg, count)
+        if not raw:
+            return 19
+        responses = ctypes.cast(raw, ctypes.POINTER(PamResponse))
+        for index in range(num_msg):
+            style = messages[index].contents.msg_style
+            responses[index].resp_retcode = 0
+            if style in (PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON):
+                secret = bytes(holder[0])
+                responses[index].resp = ctypes.cast(libc.strdup(secret), ctypes.c_char_p)
+            else:
+                responses[index].resp = None
+        resp_out[0] = responses
+        return PAM_SUCCESS
+
+    callback = PAM_CONV(converse)
+    conversation = PamConv(callback, None)
+    handle = ctypes.c_void_p()
+    libpam.pam_start.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(PamConv),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    libpam.pam_start.restype = ctypes.c_int
+    libpam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_authenticate.restype = ctypes.c_int
+    libpam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_acct_mgmt.restype = ctypes.c_int
+    libpam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_end.restype = ctypes.c_int
+    user = pwd.getpwuid(os.getuid()).pw_name.encode()
+    rc = libpam.pam_start(b"swaylock", user, ctypes.byref(conversation), ctypes.byref(handle))
+    if rc != PAM_SUCCESS:
+        return False
+    try:
+        auth = libpam.pam_authenticate(handle, 0)
+        account = libpam.pam_acct_mgmt(handle, 0) if auth == PAM_SUCCESS else auth
+        return auth == PAM_SUCCESS and account == PAM_SUCCESS
+    finally:
+        libpam.pam_end(handle, rc)
+        for index in range(len(password)):
+            password[index] = 0
+
+
+class Session:
+    def __init__(self, test_lock=False):
+        self.test_lock = test_lock
+        self.lib = load_wayland()
+        self.keep = []
+        self.outputs = {}
+        self.surfaces = {}
+        self.manager = None
+        self.lock = None
+        self.locked = False
+        self.finished = False
+        self.stop = ""
+        self.display = None
+        self.registry = None
+        self.compositor = None
+        self.shm = None
+        self.seat = None
+        self.pointer = None
+        self.keyboard = None
+        self.cursor = None
+        self.focused = 0
+        self.pointer_serial = 0
+        self.x = 0
+        self.y = 0
+        self.xkb = None
+        self.xkb_state = None
+        self.repeat_rate = 25
+        self.repeat_delay = 600
+        self.repeat = None
+        self.state = LockState()
+        self.image = None
+        self.results = queue.Queue()
+        self.core = {}
+        self.lock_ifaces = None
+        self.ready = False
+        self.auth_thread = None
+
+    def connect(self):
+        lib = self.lib
+        self.display = lib.wl_display_connect(None)
+        if not self.display:
+            raise RuntimeError("could not open the wayland display")
+        self.core = {
+            "registry": real_interface(lib, "wl_registry_interface"),
+            "compositor": real_interface(lib, "wl_compositor_interface"),
+            "shm": real_interface(lib, "wl_shm_interface"),
+            "pool": real_interface(lib, "wl_shm_pool_interface"),
+            "buffer": real_interface(lib, "wl_buffer_interface"),
+            "surface": real_interface(lib, "wl_surface_interface"),
+            "seat": real_interface(lib, "wl_seat_interface"),
+            "keyboard": real_interface(lib, "wl_keyboard_interface"),
+            "pointer": real_interface(lib, "wl_pointer_interface"),
+            "output": real_interface(lib, "wl_output_interface"),
+        }
+        self.lock_ifaces = build_lock_interfaces(lib)
+        self.registry = constructor(lib, self.display, 1, self.core["registry"])
+        listen(
+            self,
+            self.registry,
+            (
+                (
+                    ctypes.CFUNCTYPE(
+                        None,
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                        ctypes.c_uint32,
+                        ctypes.c_char_p,
+                        ctypes.c_uint32,
+                    ),
+                    self.on_global,
+                ),
+                (CB_U, self.on_global_remove),
+            ),
+        )
+        self.roundtrip()
+
+    def on_error(self, _data, _display, _obj, code, message):
+        text = message.decode() if message else ""
+        log("wayland error %s %s" % (code, text))
+        self.stop = "error"
+
+    def on_global(self, _data, _registry, name, interface, version):
+        if not interface:
+            return
+        iface = interface.decode()
+        version = int(version)
+        lib = self.lib
+        if iface == "wl_compositor" and self.compositor is None:
+            self.compositor = bind(lib, self.registry, name, self.core["compositor"], min(4, version))
+        elif iface == "wl_shm" and self.shm is None:
+            self.shm = bind(lib, self.registry, name, self.core["shm"], min(1, version))
+        elif iface == "wl_seat" and self.seat is None:
+            self.seat = bind(lib, self.registry, name, self.core["seat"], min(5, version))
+            listen(self, self.seat, ((CB_U, self.on_capabilities), (CB_S, noop)))
+        elif iface == "wl_output":
+            output = bind(lib, self.registry, name, self.core["output"], min(4, version))
+            slot = {"name": int(name), "proxy": output, "scale": 1}
+            self.outputs[int(name)] = slot
+            listen(
+                self,
+                output,
+                (
+                    (CB_GEOM, noop),
+                    (CB_MODE, noop),
+                    (CB0, noop),
+                    (CB_I, lambda _d, _o, scale, slot=slot: self.on_scale(slot, scale)),
+                    (CB_S, noop),
+                    (CB_S, noop),
+                ),
+            )
+        elif iface == "ext_session_lock_manager_v1" and self.manager is None:
+            self.manager = bind(lib, self.registry, name, self.lock_ifaces[0], 1)
+
+    def on_global_remove(self, _data, _registry, name):
+        slot = self.outputs.pop(int(name), None)
+        if slot is None:
+            return
+        surface = self.surfaces.pop(slot["proxy"], None)
+        if surface is not None:
+            self.drop_surface(surface)
+
+    def on_scale(self, slot, scale):
+        slot["scale"] = max(1, int(scale))
+        for surface in self.surfaces.values():
+            if surface["output"] is slot:
+                surface["scale"] = slot["scale"]
+                surface["dirty"] = True
+
+    def on_capabilities(self, _data, _seat, caps):
+        lib = self.lib
+        caps = int(caps)
+        if caps & 1 and self.pointer is None:
+            self.pointer = constructor(lib, self.seat, 0, self.core["pointer"])
+            listen(
+                self,
+                self.pointer,
+                (
+                    (CB_PENTER, self.on_pointer_enter),
+                    (CB_LEAVE, self.on_pointer_leave),
+                    (CB_MOTION, self.on_motion),
+                    (CB_UUUU, self.on_button),
+                    (CB_AXIS, noop),
+                    (CB0, noop),
+                    (CB_U, noop),
+                    (CB_UU, noop),
+                    (CB_II, noop),
+                ),
+            )
+        if caps & 2 and self.keyboard is None:
+            self.keyboard = constructor(lib, self.seat, 1, self.core["keyboard"])
+            listen(
+                self,
+                self.keyboard,
+                (
+                    (CB_KEYMAP, self.on_keymap),
+                    (CB_ENTER_KEYS, noop),
+                    (CB_LEAVE, noop),
+                    (CB_UUUU, self.on_key),
+                    (CB_MODS, self.on_modifiers),
+                    (CB_II, self.on_repeat_info),
+                ),
+            )
+
+    def on_keymap(self, _data, _keyboard, fmt, fd, size):
+        fd_i = int(fd)
+        try:
+            text = b""
+            if int(fmt) == 1 and int(size) > 0:
+                try:
+                    text = keymap_bytes(fd_i, int(size))
+                except (OSError, ValueError) as exc:
+                    log("keymap read failed: %s" % exc)
+            if text:
+                self.load_keymap(text)
+            if not self.xkb_state:
+                self.load_fallback_keymap()
+        finally:
+            try:
+                os.close(fd_i)
+            except OSError:
+                pass
+
+    def adopt_keymap(self, xkb, keymap):
+        if not keymap:
+            return False
+        state = xkb.xkb_state_new(keymap)
+        xkb.xkb_keymap_unref(keymap)
+        if not state:
+            log("xkb state failed")
+            return False
+        if self.xkb_state and self.xkb:
+            self.xkb.xkb_state_unref(self.xkb_state)
+        self.xkb = xkb
+        self.xkb_state = state
+        self.keep.append(xkb)
+        return True
+
+    def load_keymap(self, text):
+        xkb = open_xkb()
+        ctx = xkb.xkb_context_new(0)
+        if not ctx:
+            log("xkb context failed")
+            return
+        keymap = xkb.xkb_keymap_new_from_string(ctx, text, 1, 0)
+        xkb.xkb_context_unref(ctx)
+        if not keymap:
+            log("xkb keymap failed")
+            return
+        self.adopt_keymap(xkb, keymap)
+
+    def load_fallback_keymap(self):
+        xkb = open_xkb()
+        ctx = xkb.xkb_context_new(0)
+        if not ctx:
+            return
+        keymap = xkb.xkb_keymap_new_from_names(ctx, None, 0)
+        xkb.xkb_context_unref(ctx)
+        if self.adopt_keymap(xkb, keymap):
+            log("keymap fd failed, using the default map")
+
+    def on_modifiers(self, _data, _keyboard, _serial, depressed, latched, locked, group):
+        if not self.xkb_state:
+            return
+        self.xkb.xkb_state_update_mask(
+            self.xkb_state,
+            ctypes.c_uint32(depressed),
+            ctypes.c_uint32(latched),
+            ctypes.c_uint32(locked),
+            ctypes.c_uint32(group),
+            ctypes.c_uint32(0),
+            ctypes.c_uint32(0),
+        )
+        self.state.caps = bool(self.xkb.xkb_state_mod_name_is_active(self.xkb_state, b"Lock", 4))
+        self.mark_dirty()
+
+    def on_repeat_info(self, _data, _keyboard, rate, delay):
+        self.repeat_rate = max(1, int(rate))
+        self.repeat_delay = max(1, int(delay))
+
+    def on_key(self, _data, _keyboard, _serial, _time, key, state):
+        if not self.xkb_state:
+            return
+        keycode = int(key) + 8
+        pressed = int(state) == 1
+        self.xkb.xkb_state_update_key(self.xkb_state, ctypes.c_uint32(keycode), 1 if pressed else 0)
+        if not pressed:
+            if self.repeat and self.repeat[0] == keycode:
+                self.repeat = None
+            return
+        sym = int(self.xkb.xkb_state_key_get_one_sym(self.xkb_state, ctypes.c_uint32(keycode)))
+        buf = ctypes.create_string_buffer(64)
+        self.xkb.xkb_state_key_get_utf8(self.xkb_state, ctypes.c_uint32(keycode), buf, 64)
+        text = buf.value.decode("utf-8", "ignore")
+        self.apply_key(sym, text)
+        if sym in (KEY_BACKSPACE, KEY_RETURN, KEY_KP_ENTER, KEY_ESCAPE):
+            self.repeat = None
+        elif text:
+            self.repeat = (keycode, time.monotonic() + self.repeat_delay / 1000, sym, text)
+
+    def apply_key(self, sym, text):
+        if self.state.checking:
+            return
+        self.state.armed = None
+        if sym in (KEY_RETURN, KEY_KP_ENTER):
+            self.submit()
+        elif sym == KEY_BACKSPACE:
+            if self.state.chars:
+                self.state.chars.pop()
+                self.state.message = ""
+        elif sym == KEY_ESCAPE:
+            self.state.chars.clear()
+            self.state.message = ""
+        elif text and text.isprintable() and len(self.state.chars) < 256:
+            self.state.chars.append(text)
+            self.state.message = ""
+        self.state.flash_until = time.monotonic() + 0.16
+        self.mark_dirty()
+
+    def submit(self):
+        if self.state.checking or not self.state.chars:
+            return
+        password = bytearray("".join(self.state.chars).encode())
+        self.state.chars.clear()
+        self.state.checking = True
+        self.state.message = "Checking…"
+        self.mark_dirty()
+
+        def work():
+            try:
+                ok = pam_authenticate(password)
+            except Exception:
+                log(traceback.format_exc())
+                ok = False
+            finally:
+                for index in range(len(password)):
+                    password[index] = 0
+            self.results.put(ok)
+
+        self.auth_thread = threading.Thread(target=work, daemon=True)
+        self.auth_thread.start()
+
+    def on_pointer_enter(self, _data, _pointer, serial, surface, x, y):
+        self.pointer_serial = int(serial)
+        self.focused = int(surface or 0)
+        self.x = fixed(int(x))
+        self.y = fixed(int(y))
+        self.set_cursor()
+        self.update_hover()
+
+    def on_pointer_leave(self, _data, _pointer, _serial, _surface):
+        self.focused = 0
+        if self.state.hover is not None:
+            self.state.hover = None
+            self.mark_dirty()
+
+    def on_motion(self, _data, _pointer, _time, x, y):
+        self.x = fixed(int(x))
+        self.y = fixed(int(y))
+        self.update_hover()
+
+    def current_surface(self):
+        for item in self.surfaces.values():
+            if int(item["proxy"]) == self.focused:
+                return item
+        if len(self.surfaces) == 1:
+            return next(iter(self.surfaces.values()))
+        return None
+
+    def update_hover(self):
+        surface = self.current_surface()
+        if surface is None or not surface.get("buttons"):
+            return
+        hover = hit_button(surface["buttons"], self.x, self.y)
+        if hover != self.state.hover:
+            self.state.hover = hover
+            self.mark_dirty()
+
+    def on_button(self, _data, _pointer, _serial, _time, button, state):
+        if int(button) != BTN_LEFT or int(state) != 1:
+            return
+        surface = self.current_surface()
+        if surface is None:
+            return
+        chosen = hit_button(surface.get("buttons") or [], self.x, self.y)
+        if chosen is None:
+            self.state.armed = None
+        elif self.state.armed == chosen:
+            self.state.armed = None
+            self.start_action(chosen)
+        else:
+            self.state.armed = chosen
+            self.state.armed_at = time.monotonic()
+        self.mark_dirty()
+
+    def start_action(self, action):
+        if action == "logout":
+            if os.environ.get("SWAYSOCK"):
+                cmd = ["swaymsg", "exit"]
+            elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                cmd = ["hyprctl", "dispatch", "exit"]
+            else:
+                cmd = ["loginctl", "terminate-session", "self"]
+            label = "Logging out…"
+        elif action == "reboot":
+            cmd = ["systemctl", "reboot"]
+            label = "Rebooting…"
+        else:
+            cmd = ["systemctl", "poweroff"]
+            label = "Shutting down…"
+        self.state.message = label
+        self.mark_dirty()
+
+        def work():
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                detail = (proc.stderr or proc.stdout or "").strip()
+                self.results.put(("action", proc.returncode, detail))
+            except Exception as exc:
+                self.results.put(("action", 1, str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_cursor(self):
+        if not self.cursor or not self.pointer:
+            return
+        marshal(
+            self.lib,
+            self.pointer,
+            0,
+            ctypes.c_uint32(self.pointer_serial),
+            ctypes.c_void_p(self.cursor["surface"]),
+            ctypes.c_int32(1),
+            ctypes.c_int32(1),
+        )
+
+    def make_cursor(self):
+        import cairo
+
+        size = 24
+        img = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+        ctx = cairo.Context(img)
+        ctx.set_operator(cairo.OPERATOR_SOURCE)
+        ctx.set_source_rgba(0, 0, 0, 0)
+        ctx.paint()
+        ctx.set_operator(cairo.OPERATOR_OVER)
+        ctx.set_source_rgb(0.05, 0.04, 0.08)
+        ctx.move_to(1, 1)
+        ctx.line_to(1, 18)
+        ctx.line_to(5, 14)
+        ctx.line_to(9, 21)
+        ctx.line_to(12, 19)
+        ctx.line_to(8, 12)
+        ctx.line_to(14, 12)
+        ctx.close_path()
+        ctx.fill()
+        ctx.set_source_rgb(0.91, 1, 0.94)
+        ctx.move_to(2, 2)
+        ctx.line_to(2, 15)
+        ctx.line_to(5, 12)
+        ctx.line_to(8, 18)
+        ctx.line_to(10, 17)
+        ctx.line_to(7, 11)
+        ctx.line_to(12, 11)
+        ctx.close_path()
+        ctx.fill()
+        stride = img.get_stride()
+        buf = ShmBuffer(
+            self.lib, self.shm, self.core["pool"], self.core["buffer"], size, size, stride, fmt=0
+        )
+        buf.mem[:] = bytes(img.get_data())
+        surface = constructor(self.lib, self.compositor, 0, self.core["surface"])
+        listen(self, surface, ((CB_OBJ, noop), (CB_OBJ, noop)))
+        marshal(self.lib, surface, 1, ctypes.c_void_p(buf.proxy), ctypes.c_int32(0), ctypes.c_int32(0))
+        marshal(
+            self.lib,
+            surface,
+            2,
+            ctypes.c_int32(0),
+            ctypes.c_int32(0),
+            ctypes.c_int32(size),
+            ctypes.c_int32(size),
+        )
+        marshal(self.lib, surface, 6)
+        self.cursor = {"surface": surface, "buffer": buf}
+        self.lib.wl_display_flush(self.display)
+
+    def roundtrip(self):
+        if self.lib.wl_display_roundtrip(self.display) < 0:
+            raise RuntimeError("wayland roundtrip failed")
+        if self.lib.wl_display_get_error(self.display):
+            raise RuntimeError("wayland connection failed")
+
+    def mark_dirty(self):
+        for surface in self.surfaces.values():
+            surface["dirty"] = True
+
+    def ensure_surface(self, output):
+        if output["proxy"] in self.surfaces or self.lock is None:
+            return
+        lib = self.lib
+        proxy = constructor(lib, self.compositor, 0, self.core["surface"])
+        listen(self, proxy, ((CB_OBJ, noop), (CB_OBJ, noop)))
+        role = constructor(
+            lib,
+            self.lock,
+            1,
+            self.lock_ifaces[2],
+            ctypes.c_void_p(proxy),
+            ctypes.c_void_p(output["proxy"]),
+        )
+        surface = {
+            "proxy": proxy,
+            "role": role,
+            "output": output,
+            "width": 0,
+            "height": 0,
+            "scale": output.get("scale", 1),
+            "serial": None,
+            "acked": False,
+            "dirty": False,
+            "buffers": [],
+            "buttons": [],
+        }
+        self.surfaces[output["proxy"]] = surface
+        listen(self, role, ((CB_UUU, lambda d, o, serial, w, h, surface=surface: self.on_configure(surface, serial, w, h)),))
+
+    def on_configure(self, surface, serial, width, height):
+        surface["serial"] = int(serial)
+        surface["width"] = int(width)
+        surface["height"] = int(height)
+        surface["acked"] = False
+        surface["dirty"] = True
+
+    def drop_surface(self, surface):
+        for buf in surface["buffers"]:
+            buf.close()
+        destroy_proxy(self.lib, surface["role"], 0)
+        destroy_proxy(self.lib, surface["proxy"], 0)
+
+    def render_surface(self, surface):
+        if surface["width"] <= 0 or surface["height"] <= 0:
+            return
+        if surface["serial"] is not None and not surface["acked"]:
+            marshal(self.lib, surface["role"], 1, ctypes.c_uint32(surface["serial"]))
+            surface["acked"] = True
+        scale = max(1, int(surface["scale"]))
+        width, height = surface["width"], surface["height"]
+        drawn, buttons = draw(self.image, width, height, scale, self.state, datetime.datetime.now())
+        stride = drawn.get_stride()
+        buf = None
+        for candidate in surface["buffers"]:
+            if not candidate.busy and candidate.width == width * scale and candidate.height == height * scale and candidate.stride == stride:
+                buf = candidate
+                break
+        if buf is None:
+            buf = ShmBuffer(
+                self.lib, self.shm, self.core["pool"], self.core["buffer"], width * scale, height * scale, stride
+            )
+            listen(self, buf.proxy, ((CB0, lambda _d, _p, buf=buf: self.on_release(buf)),))
+            surface["buffers"].append(buf)
+        buf.mem[:] = bytes(drawn.get_data())
+        buf.busy = True
+        marshal(self.lib, surface["proxy"], 1, ctypes.c_void_p(buf.proxy), ctypes.c_int32(0), ctypes.c_int32(0))
+        if scale != 1:
+            marshal(self.lib, surface["proxy"], 8, ctypes.c_int32(scale))
+        marshal(
+            self.lib,
+            surface["proxy"],
+            2,
+            ctypes.c_int32(0),
+            ctypes.c_int32(0),
+            ctypes.c_int32(width),
+            ctypes.c_int32(height),
+        )
+        marshal(self.lib, surface["proxy"], 6)
+        surface["buttons"] = buttons
+        surface["dirty"] = False
+
+    def on_release(self, buf):
+        buf.busy = False
+
+    def paint_all(self):
+        for output in list(self.outputs.values()):
+            self.ensure_surface(output)
+        for surface in self.surfaces.values():
+            if surface["dirty"]:
+                self.render_surface(surface)
+        self.lib.wl_display_flush(self.display)
+
+    def set_hint(self, locked):
+        subprocess.run(
+            [
+                "busctl",
+                "call",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session",
+                "SetLockedHint",
+                "b",
+                "true" if locked else "false",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+    def unlock(self):
+        if self.locked and self.lock:
+            marshal(self.lib, self.lock, 2)
+            self.lib.wl_proxy_destroy(self.lock)
+            self.lock = None
+            self.locked = False
+            self.roundtrip()
+        if not self.test_lock:
+            self.set_hint(False)
+
+    def poll_results(self):
+        try:
+            item = self.results.get_nowait()
+        except queue.Empty:
+            return
+        if item is True:
+            self.stop = "unlock"
+        elif item is False:
+            self.state.checking = False
+            self.state.failures += 1
+            self.state.message = "Wrong" if self.state.failures == 1 else "Wrong (%s)" % self.state.failures
+            self.mark_dirty()
+        elif isinstance(item, tuple) and item[0] == "action":
+            _tag, code, detail = item
+            if code != 0:
+                self.state.message = detail or "Could not do that"
+                self.mark_dirty()
+
+    def tick_repeat(self):
+        if not self.repeat:
+            return
+        keycode, when, sym, text = self.repeat
+        now = time.monotonic()
+        if now < when:
+            return
+        self.apply_key(sym, text)
+        self.repeat = (keycode, now + 1 / self.repeat_rate, sym, text)
+
+    def dispatch(self, nanos):
+        spec = Timespec(0, nanos)
+        while True:
+            rc = self.lib.wl_display_dispatch_timeout(self.display, ctypes.byref(spec))
+            if rc >= 0:
+                return
+            err = ctypes.get_errno()
+            if err == errno.EINTR:
+                continue
+            code = self.lib.wl_display_get_error(self.display)
+            log("wayland dispatch failed errno %s display %s" % (err, code))
+            raise RuntimeError("wayland dispatch failed")
+
+    def loop(self, ready_fd):
+        deadline = time.monotonic() + 6
+        while not self.locked and not self.finished and not self.stop and time.monotonic() < deadline:
+            for output in list(self.outputs.values()):
+                self.ensure_surface(output)
+            self.paint_all()
+            self.dispatch(100_000_000)
+        if not self.locked:
+            raise RuntimeError(self.stop or "the compositor did not lock")
+        self.paint_all()
+        if ready_fd is not None:
+            os.write(ready_fd, b"\x01")
+            os.close(ready_fd)
+            ready_fd = None
+        self.ready = True
+        if not self.test_lock:
+            self.set_hint(True)
+        if self.test_lock:
+            self.stop = "unlock"
+        next_draw = time.monotonic() + 1
+        while not self.stop:
+            now = time.monotonic()
+            if self.state.armed and now - self.state.armed_at > 6:
+                self.state.armed = None
+                self.mark_dirty()
+            if self.state.flash_until and now >= self.state.flash_until:
+                self.state.flash_until = 0
+                self.mark_dirty()
+            self.tick_repeat()
+            self.poll_results()
+            if now >= next_draw:
+                self.mark_dirty()
+                next_draw = now + 1
+            self.paint_all()
+            self.dispatch(200_000_000)
+        if self.stop == "unlock":
+            self.unlock()
+
+    def begin_lock(self):
+        if self.manager is None:
+            raise RuntimeError("this compositor has no session lock")
+        self.image = load_background()
+        self.make_cursor()
+        self.lock = constructor(self.lib, self.manager, 1, self.lock_ifaces[1])
+        listen(
+            self,
+            self.lock,
+            (
+                (CB0, self.on_locked),
+                (CB0, self.on_finished),
+            ),
+        )
+        for output in list(self.outputs.values()):
+            self.ensure_surface(output)
+        self.lib.wl_display_flush(self.display)
+
+    def on_locked(self, _data, _lock):
+        self.locked = True
+        log("locked")
+
+    def on_finished(self, _data, _lock):
+        self.finished = True
+        if self.locked:
+            self.stop = "unlock"
+        else:
+            self.stop = "error"
+        log("lock finished")
+
+    def close(self):
+        try:
+            if self.display:
+                self.lib.wl_display_disconnect(self.display)
+        except Exception:
+            pass
+
+
+def set_process_name():
+    libc = ctypes.CDLL(None)
+    libc.prctl(15, b"lock-screen", 0, 0, 0)
+
+
+def run_session(test_lock=False, ready_fd=None):
+    set_process_name()
+    signal.signal(signal.SIGUSR1, lambda *_: setattr(run_session, "stop", "unlock"))
+    signal.signal(signal.SIGTERM, lambda *_: setattr(run_session, "stop", "term"))
+    session = Session(test_lock=test_lock)
+    run_session.session = session
+    try:
+        session.connect()
+        session.roundtrip()
+        if session.manager is None:
+            raise RuntimeError("ext_session_lock_manager_v1 is missing")
+        if not session.outputs:
+            raise RuntimeError("no outputs")
+        session.begin_lock()
+
+        def note(*_args):
+            if session.locked:
+                session.stop = "unlock"
+            else:
+                session.stop = "term"
+
+        signal.signal(signal.SIGUSR1, note)
+        signal.signal(signal.SIGTERM, note)
+        session.loop(ready_fd)
+    except Exception:
+        log(traceback.format_exc())
+        if session.locked:
+            try:
+                session.unlock()
+            except Exception:
+                log(traceback.format_exc())
+        if ready_fd is not None and not session.ready:
+            try:
+                os.write(ready_fd, b"\x00")
+            except OSError:
+                pass
+        raise
+    finally:
+        session.close()
+
+
+def check():
+    session = Session()
+    session.connect()
+    session.roundtrip()
+    names = []
+    if session.compositor:
+        names.append("compositor")
+    if session.shm:
+        names.append("shm")
+    if session.seat:
+        names.append("seat")
+    if session.manager:
+        names.append("session-lock")
+    print("outputs %s" % len(session.outputs))
+    print("globals %s" % " ".join(names))
+    if session.shm and session.compositor:
+        buf = ShmBuffer(session.lib, session.shm, session.core["pool"], session.core["buffer"], 4, 4, 16)
+        buf.close()
+        print("shm ok")
+    session.close()
+    if "session-lock" not in names:
+        return 1
+    return 0
+
+
+def preview(path, armed=None, password=0):
+    state = LockState()
+    state.armed = armed
+    state.chars = ["•"] * password
+    if password:
+        state.flash_until = time.monotonic() + 5
+    surface, _buttons = draw(load_background(), 1920, 1200, 1, state, datetime.datetime.now())
+    surface.write_to_png(path)
+    print(path)
+
+
+def self_test():
+    assert ctypes.sizeof(PamResponse) == 16, ctypes.sizeof(PamResponse)
+    assert ctypes.sizeof(PamMessage) == 16, ctypes.sizeof(PamMessage)
+    ui, buttons = layout(1920, 1200, None)
+    circle = ui["circle"]
+    assert circle["r"] == RING_R
+    assert ui["clock"]["y"] + ui["clock"]["h"] < circle["cy"] - circle["r"]
+    assert ui["date"]["y"] > circle["cy"] + circle["r"]
+    assert buttons[0]["y"] > ui["date"]["y"]
+    assert buttons[0]["x"] >= 0
+    assert buttons[-1]["x"] + buttons[-1]["w"] <= 1920
+    assert buttons[0]["y"] + buttons[0]["h"] <= 1200
+    assert buttons[0]["x"] + buttons[0]["w"] < buttons[1]["x"]
+    assert buttons[0]["h"] < 54
+    ids = []
+    for button in buttons:
+        mid_x = button["x"] + button["w"] / 2
+        mid_y = button["y"] + button["h"] / 2
+        assert hit_button(buttons, mid_x, mid_y) == button["id"]
+        ids.append(button["id"])
+    assert ids == ["logout", "reboot", "shutdown"]
+    assert hit_button(buttons, circle["cx"], circle["cy"]) is None
+    _ui, armed = layout(1920, 1200, "shutdown")
+    assert armed[2]["label"] == "Shutdown?"
+    assert armed[0]["label"] == "Log out"
+    narrow, narrow_buttons = layout(640, 480, None)
+    assert narrow["circle"]["cx"] == 320
+    assert narrow_buttons[-1]["x"] + narrow_buttons[-1]["w"] <= 640
+    # A keymap fd is left at EOF. Reading it must still see the text.
+    sample = b"""xkb_keymap {
+xkb_keycodes "test" { minimum = 8; maximum = 255; <AE01> = 10; };
+xkb_types "test" { virtual_modifiers NumLock; };
+xkb_compatibility "test" { };
+xkb_symbols "test" { key <AE01> { [ 1 ] }; };
+};
+"""
+    fd = os.memfd_create("keymap-test")
+    os.write(fd, sample)
+    os.lseek(fd, 0, os.SEEK_END)
+    assert os.read(fd, 16) == b""
+    assert keymap_bytes(fd, len(sample)).startswith(b"xkb_keymap")
+    os.close(fd)
+    xkb = open_xkb()
+    ctx = xkb.xkb_context_new(0)
+    assert ctx and ctx > 0xFFFFFFFF
+    keymap = xkb.xkb_keymap_new_from_string(ctx, sample, 1, 0)
+    xkb.xkb_context_unref(ctx)
+    assert keymap
+    state = xkb.xkb_state_new(keymap)
+    xkb.xkb_keymap_unref(keymap)
+    assert state
+    xkb.xkb_state_update_key(state, 10, 1)
+    buf = ctypes.create_string_buffer(8)
+    assert xkb.xkb_state_key_get_utf8(state, 10, buf, 8) == 1
+    assert buf.value == b"1"
+    xkb.xkb_state_unref(state)
+    print("self-test ok")
+
+
+def daemon():
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(write_fd)
+        ready, _, _ = select.select([read_fd], [], [], 8)
+        ok = False
+        if ready:
+            ok = os.read(read_fd, 1) == b"\x01"
+        if ok:
+            os._exit(0)
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            waited, status = os.waitpid(pid, os.WNOHANG)
+            if waited:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.access("/usr/bin/hyprlock", os.X_OK):
+            os.execvp("hyprlock", ["hyprlock"])
+        os.execvp("swaylock", ["swaylock", "-f"])
+    os.close(read_fd)
+    os.setsid()
+    os.chdir(os.path.expanduser("~"))
+    state = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
+    os.makedirs(state, exist_ok=True)
+    log_fd = os.open(os.path.join(state, "lock-screen.log"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.dup2(log_fd, 1)
+    os.dup2(log_fd, 2)
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    try:
+        run_session(ready_fd=write_fd)
+    except Exception:
+        traceback.print_exc()
+        os._exit(1)
+    os._exit(0)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        # A second lock exits quietly. swayidle and the key can both start one.
+        import fcntl
+
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+        handle = open(os.path.join(runtime, "lock-screen.lock"), "a+")
+        os.set_inheritable(handle.fileno(), False)
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        daemon.keep = handle
+        daemon()
+        return 0
+    if args[0] == "--self-test":
+        self_test()
+        return 0
+    if args[0] == "--preview":
+        preview(args[1] if len(args) > 1 else "/tmp/lock-screen-preview.png")
+        return 0
+    if args[0] == "--check":
+        return check()
+    if args[0] == "--foreground":
+        test_lock = os.environ.get("LOCK_SCREEN_TEST") == "1" and "--test-lock" in args
+        run_session(test_lock=test_lock)
+        return 0
+    log("usage: lock-screen [--check|--preview PATH|--self-test]")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except BrokenPipeError:
+        raise SystemExit(0)

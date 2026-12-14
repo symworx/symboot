@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Super+Shift+E. Asks first, same idea as Sway's exit confirm.
+set -euo pipefail
+
+choice="$(hyprland-dialog \
+    --apptitle "Session" \
+    --title "Log out?" \
+    --text "End this Hyprland session." \
+    --buttons "Log out;Cancel")"
+choice="${choice//$'\n'/}"
+[[ "$choice" == "Log out" ]] || exit 0
+hyprctl dispatch 'hl.dsp.exit()'

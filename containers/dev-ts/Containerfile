@@ -1,0 +1,33 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for TypeScript analysis
+#
+# Fedora nodejs plus the typescript package (tsc, tsserver).
+# Both follow the toolbox tag. They are not a separate pin.
+# ========================================================= #
+
+FROM localhost/base:latest
+
+# Core build tools + Node.js + the TypeScript compiler and language service.
+# node-gyp uses Python 3.14, not the system python (3.15).
+RUN sudo dnf install -y \
+    make \
+    automake \
+    gcc \
+    gcc-c++ \
+    bash-completion \
+    git \
+    python3.14 \
+    pkg-config \
+    nodejs \
+    npm \
+    typescript \
+    && sudo dnf clean all \
+    && node --version \
+    && npm --version \
+    && tsc --version \
+    && tsserver --version
+
+ENV PYTHON=/usr/bin/python3.14

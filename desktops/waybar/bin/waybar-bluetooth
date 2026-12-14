@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Bluetooth picture for the bar.
+
+With no arguments, prints one JSON object. The text is a space so the
+picture comes from CSS. On means the radio is powered. The tooltip names
+connected devices.
+
+`waybar-bluetooth menu` opens the list in the center of the screen.
+The first row turns the radio on or off with rfkill. The rows under it
+name connected devices. A second click closes the menu.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def run(args, timeout=3):
+    try:
+        done = subprocess.run(
+            args, check=False, text=True, capture_output=True, timeout=timeout
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout
+
+
+def emit(klass, tip):
+    json.dump({"text": " ", "class": klass, "tooltip": tip}, sys.stdout)
+    sys.stdout.write("\n")
+
+
+def powered(show):
+    for line in show.splitlines():
+        text = line.strip().lower()
+        if text.startswith("powered:"):
+            return text.split(":", 1)[1].strip() == "yes"
+    return False
+
+
+def connected_names(listing):
+    names = []
+    for line in listing.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0] == "Device" and parts[2]:
+            names.append(parts[2])
+    return names
+
+
+def menu_rows(show):
+    """Rows as (label, kind). kind is toggle, device, or info."""
+    if not show.strip():
+        return [("Bluetooth unavailable", "info")]
+    rows = [("Turn off" if powered(show) else "Turn on", "toggle")]
+    names = connected_names(run(["bluetoothctl", "devices", "Connected"]))
+    if names:
+        rows.extend((name, "device") for name in names)
+    else:
+        rows.append(("Nothing connected", "info"))
+    return rows
+
+
+def status():
+    show = run(["bluetoothctl", "show"])
+    if not show.strip():
+        emit("off", "Bluetooth unavailable")
+        return
+    if not powered(show):
+        emit("off", "Bluetooth off")
+        return
+    names = connected_names(run(["bluetoothctl", "devices", "Connected"]))
+    if names:
+        emit("on", ", ".join(names))
+        return
+    emit("on", "Bluetooth on")
+
+
+def rofi_running():
+    try:
+        done = subprocess.run(
+            ["pgrep", "-x", "rofi"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    return done.returncode == 0
+
+
+def close_rofi():
+    subprocess.run(["pkill", "-x", "rofi"], check=False)
+
+
+def menu_keys(action):
+    helper = os.path.expanduser("~/.local/bin/menu-keys")
+    if not os.access(helper, os.X_OK):
+        return
+    subprocess.run([helper, action], check=False)
+
+
+def turn_on():
+    subprocess.run(["rfkill", "unblock", "bluetooth"], check=False)
+    for _ in range(3):
+        try:
+            done = subprocess.run(
+                ["bluetoothctl", "power", "on"],
+                check=False,
+                text=True,
+                capture_output=True,
+                timeout=4,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            done = None
+        text = ""
+        if done is not None:
+            text = (done.stdout + done.stderr).lower()
+        if done is not None and done.returncode == 0 and "failed" not in text:
+            return
+        time.sleep(0.3)
+
+
+def turn_off():
+    subprocess.run(["rfkill", "block", "bluetooth"], check=False)
+
+
+def apply_choice(rows, index):
+    if index < 0 or index >= len(rows):
+        return
+    _label, kind = rows[index]
+    if kind != "toggle":
+        return
+    if rows[index][0] == "Turn on":
+        turn_on()
+    else:
+        turn_off()
+
+
+def open_menu():
+    if rofi_running():
+        close_rofi()
+        return
+    show = run(["bluetoothctl", "show"])
+    rows = menu_rows(show)
+    config = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    theme = os.path.join(config, "rofi", "purple.rasi")
+    icon = os.path.join(config, "waybar", "icons", "bluetooth.svg")
+    lines = []
+    for label, kind in rows:
+        if kind == "toggle" and os.path.isfile(icon):
+            lines.append(f"{label}\0icon\x1f{icon}\n")
+        else:
+            lines.append(f"{label}\n")
+    cmd = [
+        "rofi",
+        "-dmenu",
+        "-i",
+        "-show-icons",
+        "-p",
+        "Bluetooth",
+        "-no-custom",
+        "-format",
+        "i",
+        "-theme-str",
+        (
+            "window {location: center; anchor: center; width: 300px;} "
+            f"listview {{lines: {len(rows)};}}"
+        ),
+    ]
+    if os.path.isfile(theme):
+        cmd[1:1] = ["-theme", theme]
+    menu_keys("suspend")
+    try:
+        done = subprocess.run(
+            cmd,
+            input="".join(lines),
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    finally:
+        menu_keys("restore")
+    if done.returncode != 0:
+        return
+    try:
+        index = int(done.stdout.strip())
+    except ValueError:
+        return
+    apply_choice(rows, index)
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "status"
+    if command == "menu":
+        open_menu()
+        return
+    if command == "--print":
+        show = run(["bluetoothctl", "show"])
+        for label, _kind in menu_rows(show):
+            print(label)
+        return
+    status()
+
+
+if __name__ == "__main__":
+    main(sys.argv)

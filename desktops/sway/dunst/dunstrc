@@ -1,0 +1,52 @@
+# Colors only. Dunst keeps its other defaults, which match Fedora's
+# dunstrc: top-right, 300px wide, offset (10, 50). This file is the
+# base config once it exists, so the keys below are the whole override.
+# The desktop theme rewrites the lines under each mark.
+# Alpha is the transparency. The highlight is the progress bar.
+# Ristretto notifications use the light cream #E6D9DB.
+
+[global]
+    font = Adwaita Sans 9
+    width = 300
+    origin = top-right
+    offset = (10, 50)
+    frame_width = 2
+    # note-frame
+    frame_color = "#C48955"
+    corner_radius = 8
+    separator_color = frame
+
+[urgency_low]
+    # note-bg
+    background = "#E6D9DBF0"
+    # note-fg
+    foreground = "#2C2525"
+    # note-frame
+    frame_color = "#C48955"
+    # note-highlight
+    highlight = "#F38D70"
+    timeout = 10
+
+[urgency_normal]
+    # note-bg
+    background = "#E6D9DBF0"
+    # note-fg
+    foreground = "#2C2525"
+    # note-frame
+    frame_color = "#C48955"
+    # note-highlight
+    highlight = "#F38D70"
+    timeout = 10
+    override_pause_level = 30
+
+[urgency_critical]
+    # note-bg
+    background = "#E6D9DBF0"
+    # note-fg
+    foreground = "#2C2525"
+    # note-urgent
+    frame_color = "#FD6883"
+    # note-highlight
+    highlight = "#F38D70"
+    timeout = 0
+    override_pause_level = 60

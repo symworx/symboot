@@ -1,0 +1,101 @@
+/* Menu colors follow the desktop theme. bar-tools chrome rewrites
+ * the marked lines. The menu is an opaque paper, the opposite
+ * lightness of the windows. Ristretto uses the cream #E6D9DB. */
+
+* {
+    font: "Adwaita Sans 9"; /* text-size */
+    background: rgba(230, 217, 219, 100%); /* menu-bg */
+    foreground: rgba(44, 37, 37, 100%); /* menu-fg */
+    background-color: transparent;
+    text-color: var(foreground);
+    lightbg: var(background);
+    lightfg: rgba(120, 77, 66, 100%); /* menu-muted */
+    selected-normal-background: rgba(243, 141, 112, 100%); /* menu-selected */
+    selected-normal-foreground: rgba(44, 37, 37, 100%); /* menu-selected-fg */
+    selected-active-background: var(selected-normal-background);
+    selected-active-foreground: var(selected-normal-foreground);
+    selected-urgent-background: var(selected-normal-background);
+    selected-urgent-foreground: var(selected-normal-foreground);
+    normal-background: transparent;
+    normal-foreground: var(foreground);
+    alternate-normal-background: transparent;
+    alternate-normal-foreground: var(foreground);
+    alternate-active-background: transparent;
+    alternate-active-foreground: var(foreground);
+    alternate-urgent-background: transparent;
+    alternate-urgent-foreground: var(foreground);
+    active-background: transparent;
+    active-foreground: var(foreground);
+    urgent-background: transparent;
+    urgent-foreground: var(foreground);
+    border-color: rgba(196, 137, 85, 100%); /* menu-line */
+    separatorcolor: rgba(44, 37, 37, 32%); /* menu-faint */
+}
+
+window {
+    background-color: var(background);
+    border: 3px;
+    border-color: var(border-color);
+    border-radius: 8px;
+    padding: 4px;
+}
+
+listview {
+    background-color: transparent;
+    scrollbar: false;
+    spacing: 2px;
+}
+
+element {
+    padding: 5px 10px;
+    border-radius: 4px;
+}
+
+element normal.normal,
+element alternate.normal,
+element normal.active,
+element alternate.active,
+element normal.urgent,
+element alternate.urgent {
+    background-color: transparent;
+    text-color: var(foreground);
+}
+
+element selected.normal,
+element selected.active,
+element selected.urgent {
+    background-color: var(selected-normal-background);
+    text-color: var(selected-normal-foreground);
+}
+
+element-text,
+element-icon {
+    background-color: transparent;
+    text-color: inherit;
+}
+
+element-icon {
+    size: 1.1em;
+}
+
+inputbar,
+prompt,
+entry,
+case-indicator {
+    background-color: transparent;
+    text-color: var(foreground);
+}
+
+button selected {
+    background-color: var(selected-normal-background);
+    text-color: var(selected-normal-foreground);
+}
+
+/* Left and Right already move the text cursor. Binding them again
+ * makes rofi show an error instead of the menu. */
+configuration {
+    kb-row-up: "Up,Control+p,Super+k";
+    kb-row-down: "Down,Control+n,Super+j";
+    kb-row-left: "Control+Page_Up,Super+h";
+    kb-row-right: "Control+Page_Down,Super+l";
+}

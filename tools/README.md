@@ -1,0 +1,24 @@
+# tools
+
+Host installers. `scripts/setup-atomic.sh` asks to run these after
+systools and before the other images. `scripts/setup.sh` asks for the
+AI CLIs on CoreOS and Fedora Server. Ollama is asked on Fedora Server.
+CoreOS skips it, because `/usr` is immutable and the infer image is the
+runtime. Each script asks before it downloads anything. An empty answer
+skips that install. They are not copied into the systools toolbox.
+
+```bash
+tools/install-ai-cli.sh
+tools/install-ai-cli.sh grok claude
+tools/install-ai-cli.sh --all
+tools/install-ollama.sh
+```
+
+`install-ai-cli.sh` installs the official Grok, Claude Code, Codex,
+and Kiro CLIs. Kiro's command is `kiro-cli`. `--dry-run` prints the
+installer command and does not run it.
+
+`install-ollama.sh` installs Ollama on the host. On Linux it extracts
+the release into `/usr/local` and starts a systemd user service on
+127.0.0.1:11434. It refuses to run inside a toolbox. `--yes` skips the
+question.

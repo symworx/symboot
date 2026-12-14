@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Bar alert while a microphone, camera, or screen share is live.
+
+Waybar's privacy module has one video icon for every Stream/Input/Video
+node, so a camera and a screen share look the same. This watcher reads
+PipeWire instead and prints three separate marks.
+
+A camera is a running or idle Video/Source with role Camera, or a
+v4l2/libcamera node. A screen share is any other Video/Source in that
+state, which covers the wlroots portal node (xdpw-stream-*) and a
+Hyprland portal node. A microphone is a running or idle capture stream
+that is not a monitor of a speaker, or a real microphone source awake
+without a named stream.
+
+The bar stays empty while every one of those nodes is suspended.
+"""
+
+import json
+import subprocess
+import sys
+import time
+
+PW_DUMP = "/usr/bin/pw-dump"
+NODE = "PipeWire:Interface:Node"
+LINK = "PipeWire:Interface:Link"
+AWAKE = {"running", "idle"}
+MIC = "Mic"
+CAMERA = "Cam"
+SHARE = "Share"
+# The red is the same as a critical battery. All three marks are words
+# so the color applies. A color emoji would ignore it.
+ALERT = "#f38ba8"
+
+
+def clean(value):
+    text = " ".join(str(value).split())
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def props_of(node):
+    return (node.get("info") or {}).get("props") or {}
+
+
+def awake(node):
+    return (node.get("info") or {}).get("state") in AWAKE
+
+
+def is_monitor(props):
+    flag = props.get("stream.monitor")
+    if flag in (True, "true", "1", 1):
+        return True
+    name = (props.get("node.name") or "").lower()
+    desc = (props.get("node.description") or "").lower()
+    if name.endswith(".monitor") or ".monitor." in name:
+        return True
+    return desc.startswith("monitor of ")
+
+
+def is_camera(props):
+    if (props.get("media.class") or "") != "Video/Source":
+        return False
+    name = props.get("node.name") or ""
+    role = props.get("media.role") or ""
+    return (
+        role == "Camera"
+        or name.startswith("v4l2_input")
+        or name.startswith("libcamera")
+    )
+
+
+def is_screen(props):
+    return (props.get("media.class") or "") == "Video/Source" and not is_camera(props)
+
+
+def is_mic_stream(props):
+    return (props.get("media.class") or "") == "Stream/Input/Audio" and not is_monitor(props)
+
+
+def is_mic_device(props):
+    return (props.get("media.class") or "") == "Audio/Source" and not is_monitor(props)
+
+
+def app_name(props):
+    for key in ("application.name", "application.process.binary"):
+        value = props.get(key)
+        if value:
+            return clean(value)
+    return ""
+
+
+def device_name(props, fallback):
+    desc = props.get("node.description") or ""
+    if " (" in desc:
+        desc = desc.split(" (", 1)[0]
+    desc = " ".join(desc.split())
+    if desc:
+        return clean(desc)
+    return fallback
+
+
+def nodes_and_links(dump):
+    nodes = {}
+    links = []
+    for obj in dump:
+        kind = obj.get("type")
+        if kind == NODE:
+            nodes[obj.get("id")] = obj
+        elif kind == LINK:
+            info = obj.get("info") or {}
+            links.append((info.get("output-node-id"), info.get("input-node-id")))
+    return nodes, links
+
+
+def consumers(source_id, nodes, links):
+    names = []
+    for output_id, input_id in links:
+        if output_id != source_id:
+            continue
+        node = nodes.get(input_id)
+        if node is None:
+            continue
+        name = app_name(props_of(node))
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def unique(names):
+    seen = []
+    for name in names:
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def line(title, names):
+    names = unique(names)
+    if not names:
+        return title
+    return title + " · " + ", ".join(names)
+
+
+def alert(word):
+    return f'<span foreground="{ALERT}" weight="bold">{word}</span>'
+
+
+def classify(dump):
+    nodes, links = nodes_and_links(dump)
+    mic_names = []
+    camera_names = []
+    screen_names = []
+    mic_on = False
+    camera_on = False
+    screen_on = False
+
+    for node_id, node in nodes.items():
+        if not awake(node):
+            continue
+        props = props_of(node)
+        if is_mic_stream(props):
+            fed_by_monitor = False
+            sources = [
+                nodes.get(output_id)
+                for output_id, input_id in links
+                if input_id == node_id
+            ]
+            if sources and all(
+                source is not None and is_monitor(props_of(source))
+                for source in sources
+            ):
+                fed_by_monitor = True
+            if fed_by_monitor:
+                continue
+            mic_on = True
+            name = app_name(props)
+            if name:
+                mic_names.append(name)
+        elif is_mic_device(props):
+            mic_on = True
+            if not consumers(node_id, nodes, links):
+                label = device_name(props, "")
+                if label and label.lower() != "microphone":
+                    mic_names.append(label)
+        elif is_camera(props):
+            camera_on = True
+            names = consumers(node_id, nodes, links)
+            if names:
+                camera_names.extend(names)
+            else:
+                label = device_name(props, "")
+                if label and label.lower() != "camera":
+                    camera_names.append(label)
+        elif is_screen(props):
+            screen_on = True
+            screen_names.extend(consumers(node_id, nodes, links))
+
+    marks = []
+    tips = []
+    if mic_on:
+        marks.append(alert(MIC))
+        tips.append(line("Microphone", mic_names))
+    if camera_on:
+        marks.append(alert(CAMERA))
+        tips.append(line("Camera", camera_names))
+    if screen_on:
+        marks.append(alert(SHARE))
+        tips.append(line("Screen share", screen_names))
+    if not marks:
+        return {"text": "", "tooltip": "", "class": "idle"}
+    return {
+        "text": " ".join(marks),
+        "tooltip": "\r".join(tips),
+        "class": ["active", "attention"],
+    }
+
+
+def load_dump():
+    proc = subprocess.run(
+        [PW_DUMP],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=2,
+    )
+    data = json.loads(proc.stdout)
+    if not isinstance(data, list):
+        raise ValueError("pw-dump did not return a list")
+    return data
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def self_test():
+    def node(node_id, state, **props):
+        return {
+            "id": node_id,
+            "type": NODE,
+            "info": {"state": state, "props": props},
+        }
+
+    def link(output_id, input_id):
+        return {
+            "type": LINK,
+            "info": {"output-node-id": output_id, "input-node-id": input_id},
+        }
+
+    quiet = classify([
+        node(1, "suspended", **{"media.class": "Video/Source", "media.role": "Camera", "node.name": "v4l2_input.rgb"}),
+        node(2, "suspended", **{"media.class": "Audio/Source", "node.name": "alsa_input.Mic", "node.description": "Digital Microphone"}),
+        node(3, "suspended", **{"media.class": "Audio/Sink", "node.name": "alsa_output.Speaker"}),
+    ])
+    assert quiet["text"] == "", quiet
+
+    camera = classify([
+        node(1, "running", **{"media.class": "Video/Source", "media.role": "Camera", "node.name": "v4l2_input.rgb", "node.description": "Integrated RGB Camera (V4L2)"}),
+        node(4, "running", **{"media.class": "Stream/Input/Video", "application.name": "Firefox"}),
+        link(1, 4),
+    ])
+    assert "Cam" in camera["text"] and ALERT in camera["text"], camera
+    assert camera["class"] == ["active", "attention"], camera
+    assert "Firefox" in camera["tooltip"], camera
+    assert "Screen" not in camera["tooltip"], camera
+
+    share = classify([
+        node(5, "running", **{"media.class": "Video/Source", "node.name": "xdpw-stream-1a2b"}),
+        node(6, "running", **{"media.class": "Stream/Input/Video", "application.name": "Firefox"}),
+        link(5, 6),
+    ])
+    assert "Share" in share["text"] and ALERT in share["text"], share
+    assert share["class"] == ["active", "attention"], share
+    assert share["tooltip"].startswith("Screen share · Firefox"), share
+
+    hypr = classify([
+        node(7, "idle", **{"media.class": "Video/Source", "node.name": "hyprland-share-3"}),
+    ])
+    assert "Share" in hypr["text"] and ALERT in hypr["text"], hypr
+    assert hypr["class"] == ["active", "attention"], hypr
+    assert hypr["tooltip"] == "Screen share", hypr
+
+    mic = classify([
+        node(8, "running", **{"media.class": "Stream/Input/Audio", "application.name": "Firefox"}),
+    ])
+    assert "Mic" in mic["text"] and ALERT in mic["text"], mic
+    assert mic["class"] == ["active", "attention"], mic
+
+    monitor = classify([
+        node(9, "running", **{"media.class": "Stream/Input/Audio", "stream.monitor": True, "application.name": "pavucontrol"}),
+        node(10, "running", **{"media.class": "Audio/Source", "node.name": "alsa_output.Speaker.monitor", "node.description": "Monitor of Speaker"}),
+    ])
+    assert monitor["text"] == "", monitor
+
+    both = classify([
+        node(1, "running", **{"media.class": "Video/Source", "media.role": "Camera", "node.name": "v4l2_input.rgb", "node.description": "Integrated RGB Camera"}),
+        node(5, "running", **{"media.class": "Video/Source", "node.name": "xdpw-stream-9"}),
+        node(8, "running", **{"media.class": "Audio/Source", "node.name": "alsa_input.Mic", "node.description": "Digital Microphone"}),
+    ])
+    assert "Mic" in both["text"] and "Cam" in both["text"] and "Share" in both["text"], both
+    assert both["class"] == ["active", "attention"], both
+    assert both["tooltip"].split("\r")[0].startswith("Microphone"), both
+    print("waybar-privacy self-test ok")
+
+
+def main():
+    if "--self-test" in sys.argv:
+        self_test()
+        return 0
+    once = "--print" in sys.argv
+    previous = None
+    while True:
+        try:
+            payload = classify(load_dump())
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError) as exc:
+            print(f"waybar-privacy: {exc}", file=sys.stderr)
+            if previous is None:
+                payload = {"text": "", "tooltip": "", "class": "idle"}
+            else:
+                if once:
+                    return 1
+                time.sleep(1)
+                continue
+        key = (payload["text"], payload["tooltip"], payload["class"])
+        if key != previous:
+            emit(payload)
+            previous = key
+        if once:
+            return 0
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

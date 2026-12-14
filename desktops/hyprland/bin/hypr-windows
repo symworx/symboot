@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""List open windows and focus the one you pick."""
+
+import json
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+
+
+def menu_keys(action):
+    script = os.path.expanduser("~/.local/bin/menu-keys")
+    if not os.access(script, os.X_OK):
+        return
+    subprocess.run([script, action], check=False)
+
+
+def hyprctl_json(cmd):
+    result = subprocess.run(
+        ["hyprctl", "-j", cmd],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def short_class(name):
+    if not name:
+        return "window"
+    if "." in name:
+        return name.rsplit(".", 1)[-1]
+    return name
+
+
+def load_windows():
+    active = hyprctl_json("activeworkspace") or {}
+    current = active.get("id")
+    clients = hyprctl_json("clients") or []
+    windows = []
+    for client in clients:
+        if client.get("hidden") or not client.get("mapped", True):
+            continue
+        if client.get("class") == "org.symworx.HyprWindows":
+            continue
+        workspace = client.get("workspace") or {}
+        ws_id = workspace.get("id")
+        if not isinstance(ws_id, int) or ws_id < 0:
+            continue
+        title = (client.get("title") or "").strip() or short_class(client.get("class"))
+        windows.append(
+            {
+                "address": client.get("address") or "",
+                "workspace": ws_id,
+                "title": title,
+                "klass": short_class(client.get("class")),
+                "current": ws_id == current,
+            }
+        )
+    windows.sort(key=lambda item: (not item["current"], item["workspace"], item["title"].lower()))
+    return windows
+
+
+def focus_window(win):
+    if not win["address"]:
+        return
+    subprocess.run(
+        ["hyprctl", "dispatch", f"hl.dsp.focus({{ workspace = {win['workspace']} }})"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        [
+            "hyprctl",
+            "dispatch",
+            f'hl.dsp.focus({{ window = "address:{win["address"]}" }})',
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+SHADE_CSS = """
+window.windows-shade {
+  background-color: rgba(0, 0, 0, 0.55);
+}
+.windows-card {
+  background-color: @window_bg_color;
+  color: @window_fg_color;
+  border-radius: 12px;
+  padding: 10px;
+}
+"""
+
+
+def hypr_dispatch(expr):
+    subprocess.run(
+        ["hyprctl", "dispatch", expr],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def pair(value):
+    if isinstance(value, dict):
+        return int(value.get("x") or 0), int(value.get("y") or 0)
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        return int(value[0] or 0), int(value[1] or 0)
+    return 0, 0
+
+
+def covers(client, mon):
+    ax, ay = pair(client.get("at"))
+    sw, sh = pair(client.get("size"))
+    return (
+        abs(ax - int(mon.get("x") or 0)) <= 4
+        and abs(ay - int(mon.get("y") or 0)) <= 4
+        and abs(sw - int(mon.get("width") or 0)) <= 4
+        and abs(sh - int(mon.get("height") or 0)) <= 4
+    )
+
+
+def client_monitor_name(client, monitors):
+    mon = client.get("monitor")
+    if isinstance(mon, str):
+        return mon
+    if isinstance(mon, int):
+        for item in monitors:
+            if item.get("id") == mon:
+                return item.get("name") or ""
+    return ""
+
+
+def install_css():
+    provider = Gtk.CssProvider()
+    provider.load_from_string(SHADE_CSS)
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(),
+        provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+
+
+class WindowList(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.symworx.HyprWindows")
+        self.windows = []
+        self.shown = []
+        self.opening = False
+        self._cover_tries = 0
+
+    def do_activate(self):
+        # A second Super press is delivered here. Close if the list is up.
+        if self.get_windows():
+            self.quit()
+            return
+        if self.opening:
+            return
+        self.opening = True
+        install_css()
+        self.windows = load_windows()
+        self._shade_other_monitors()
+        self.window = self._menu_window()
+        self.refill("")
+        self.window.present()
+        self.entry.grab_focus()
+        menu_keys("suspend")
+        self._cover_tries = 0
+        GLib.timeout_add(40, self._cover_monitors)
+
+    def _shade_other_monitors(self):
+        monitors = hyprctl_json("monitors") or []
+        for mon in monitors:
+            if mon.get("focused"):
+                continue
+            shade = Gtk.ApplicationWindow(
+                application=self, title="Shade", decorated=False
+            )
+            shade.add_css_class("windows-shade")
+            shade.set_default_size(
+                int(mon.get("width") or 1), int(mon.get("height") or 1)
+            )
+            click = Gtk.GestureClick()
+            click.connect("pressed", lambda *_args: self.quit())
+            shade.add_controller(click)
+            keys = Gtk.EventControllerKey()
+            keys.connect("key-pressed", self.on_key)
+            shade.add_controller(keys)
+            shade.present()
+
+    def _cover_monitors(self):
+        self._cover_tries += 1
+        monitors = hyprctl_json("monitors") or []
+        clients = hyprctl_json("clients") or []
+        focused = next((mon for mon in monitors if mon.get("focused")), None)
+        others = [mon for mon in monitors if not mon.get("focused")]
+        menu = next(
+            (
+                client
+                for client in clients
+                if client.get("class") == "org.symworx.HyprWindows"
+                and client.get("title") == "Windows"
+            ),
+            None,
+        )
+        shades = [
+            client
+            for client in clients
+            if client.get("class") == "org.symworx.HyprWindows"
+            and client.get("title") == "Shade"
+        ]
+        pending = False
+        if focused is not None:
+            if menu is None:
+                pending = True
+            elif not covers(menu, focused):
+                self._cover(menu, focused)
+                pending = True
+        for mon, shade in zip(others, shades):
+            name = mon.get("name") or ""
+            address = shade.get("address") or ""
+            if name and address and client_monitor_name(shade, monitors) != name:
+                hypr_dispatch(
+                    "hl.dsp.window.move({ window = "
+                    f'"address:{address}", monitor = "{name}" }})'
+                )
+            if not covers(shade, mon):
+                self._cover(shade, mon)
+                pending = True
+        if len(shades) < len(others):
+            pending = True
+        if pending and self._cover_tries < 25:
+            return True
+        return False
+
+    def _cover(self, client, mon):
+        address = client.get("address") or ""
+        if not address:
+            return
+        sel = f"address:{address}"
+        x = int(mon.get("x") or 0)
+        y = int(mon.get("y") or 0)
+        width = int(mon.get("width") or 0)
+        height = int(mon.get("height") or 0)
+        # Resize, then move twice. A single move lands short on this build.
+        hypr_dispatch(
+            "hl.dsp.window.resize({ window = "
+            f'"{sel}", x = {width}, y = {height}, relative = false }})'
+        )
+        for _ in range(2):
+            hypr_dispatch(
+                "hl.dsp.window.move({ window = "
+                f'"{sel}", x = {x}, y = {y}, relative = false }})'
+            )
+
+    def _menu_window(self):
+        window = Gtk.ApplicationWindow(
+            application=self, title="Windows", decorated=False
+        )
+        window.add_css_class("windows-shade")
+        monitors = hyprctl_json("monitors") or []
+        focused = next((mon for mon in monitors if mon.get("focused")), None)
+        window.set_default_size(
+            int((focused or {}).get("width") or 1920),
+            int((focused or {}).get("height") or 1200),
+        )
+
+        backdrop = Gtk.Box()
+        backdrop.set_hexpand(True)
+        backdrop.set_vexpand(True)
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda *_args: self.quit())
+        backdrop.add_controller(click)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.add_css_class("windows-card")
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_valign(Gtk.Align.CENTER)
+        card.set_size_request(560, 420)
+        card.set_margin_top(10)
+        card.set_margin_bottom(10)
+        card.set_margin_start(10)
+        card.set_margin_end(10)
+
+        self.entry = Gtk.SearchEntry()
+        self.entry.set_placeholder_text("Type a window name")
+        card.append(self.entry)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        scroll.set_child(self.list)
+        card.append(scroll)
+
+        overlay = Gtk.Overlay()
+        overlay.set_child(backdrop)
+        overlay.add_overlay(card)
+        window.set_child(overlay)
+        self.entry.connect("search-changed", self.on_search)
+        self.entry.connect("activate", self.on_activate)
+        self.list.connect("row-activated", self.on_row)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        window.add_controller(keys)
+        return window
+
+    def refill(self, query):
+        child = self.list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.list.remove(child)
+            child = nxt
+        needle = query.casefold().strip()
+        self.shown = []
+        for win in self.windows:
+            blob = f"{win['workspace']} {win['klass']} {win['title']}".casefold()
+            if needle and needle not in blob:
+                continue
+            self.shown.append(win)
+            row = Gtk.ListBoxRow()
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+            number = Gtk.Label(label=str(win["workspace"]), xalign=1)
+            number.set_width_chars(2)
+            number.add_css_class("monospace")
+            app = Gtk.Label(label=win["klass"], xalign=0)
+            app.set_width_chars(18)
+            app.set_ellipsize(Pango.EllipsizeMode.END)
+            app.add_css_class("monospace")
+            title = Gtk.Label(label=win["title"], xalign=0, hexpand=True)
+            title.set_ellipsize(Pango.EllipsizeMode.END)
+            line.append(number)
+            line.append(app)
+            line.append(title)
+            row.set_child(line)
+            self.list.append(row)
+        if not self.shown:
+            row = Gtk.ListBoxRow()
+            row.set_selectable(False)
+            row.set_child(Gtk.Label(label="No windows", xalign=0))
+            self.list.append(row)
+            return
+        first = self.list.get_row_at_index(0)
+        if first is not None:
+            self.list.select_row(first)
+
+    def on_search(self, entry):
+        self.refill(entry.get_text())
+
+    def selected(self):
+        row = self.list.get_selected_row()
+        if row is None:
+            return None
+        index = row.get_index()
+        if index < 0 or index >= len(self.shown):
+            return None
+        return self.shown[index]
+
+    def open_selected(self):
+        win = self.selected()
+        if win is None:
+            return
+        focus_window(win)
+        self.quit()
+
+    def on_activate(self, _entry):
+        self.open_selected()
+
+    def on_row(self, _list, _row):
+        self.open_selected()
+
+    def move(self, delta):
+        row = self.list.get_selected_row()
+        if row is None:
+            return
+        nxt = self.list.get_row_at_index(row.get_index() + delta)
+        if nxt is not None and nxt.get_selectable():
+            self.list.select_row(nxt)
+            nxt.grab_focus()
+            self.entry.grab_focus()
+
+    def do_shutdown(self):
+        menu_keys("restore")
+        Gtk.Application.do_shutdown(self)
+
+    def on_key(self, _controller, keyval, _keycode, state):
+        super_held = bool(state & Gdk.ModifierType.SUPER_MASK)
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+        if keyval == Gdk.KEY_Down or (super_held and keyval in (Gdk.KEY_j, Gdk.KEY_J)):
+            self.move(1)
+            return True
+        if keyval == Gdk.KEY_Up or (super_held and keyval in (Gdk.KEY_k, Gdk.KEY_K)):
+            self.move(-1)
+            return True
+        return False
+
+
+if __name__ == "__main__":
+    raise SystemExit(WindowList().run(None))

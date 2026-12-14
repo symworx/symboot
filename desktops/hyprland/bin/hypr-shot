@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Save a region screenshot under Pictures and copy it to the clipboard.
+set -euo pipefail
+
+dir="${HOME}/Pictures"
+if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs" ]]; then
+    # shellcheck disable=SC1091
+    source "${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"
+    dir="${XDG_PICTURES_DIR:-$dir}"
+fi
+mkdir -p "$dir"
+
+region="$(slurp)" || exit 0
+file="$dir/screenshot-$(date +%Y%m%d-%H%M%S).png"
+grim -g "$region" "$file"
+wl-copy < "$file" || true
+notify-send "Screenshot" "$file" || true

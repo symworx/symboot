@@ -1,0 +1,157 @@
+# Sway session files that live in this repo. symboot desktop sway copies them.
+# It does not layer packages and it does not copy a private Emacs config.
+id = "sway"
+variant_id = "any"
+
+[[copy]]
+src = "desktops/sway/config.d"
+dest = ".config/sway/config.d"
+
+[[copy]]
+src = "desktops/waybar/config.jsonc"
+dest = ".config/waybar/config.jsonc"
+
+[[copy]]
+src = "desktops/waybar/style.css"
+dest = ".config/waybar/style.css"
+
+[[copy]]
+src = "desktops/waybar/usage.jsonc"
+dest = ".config/waybar/usage.jsonc"
+
+[[copy]]
+src = "desktops/waybar/usage.css"
+dest = ".config/waybar/usage.css"
+
+[[copy]]
+src = "desktops/waybar/icons"
+dest = ".config/waybar/icons"
+
+[[copy]]
+src = "desktops/waybar/icon-sets"
+dest = ".config/waybar/icon-sets"
+
+[[copy]]
+src = "desktops/waybar/rofi/purple.rasi"
+dest = ".config/rofi/purple.rasi"
+
+[[copy]]
+src = "desktops/waybar/gtk/desk-purple.css"
+dest = ".local/share/themes/DeskPurple/gtk-4.0/gtk.css"
+
+[[copy]]
+src = "desktops/waybar/bin/volume-mixer"
+dest = ".local/bin/volume-mixer"
+
+[[copy]]
+src = "desktops/sway/dunst/dunstrc"
+dest = ".config/dunst/dunstrc"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-launch"
+dest = ".local/bin/waybar-launch"
+
+[[copy]]
+src = "desktops/waybar/bin/menu-keys"
+dest = ".local/bin/menu-keys"
+
+[[copy]]
+src = "desktops/waybar/bin/desktop-background"
+dest = ".local/bin/desktop-background"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-gpu"
+dest = ".local/bin/waybar-gpu"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-cores"
+dest = ".local/bin/waybar-cores"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-privacy"
+dest = ".local/bin/waybar-privacy"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-wifi"
+dest = ".local/bin/waybar-wifi"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-bluetooth"
+dest = ".local/bin/waybar-bluetooth"
+
+[[copy]]
+src = "desktops/waybar/bin/spotify-now"
+dest = ".local/bin/spotify-now"
+
+[[copy]]
+src = "desktops/waybar/bin/emacs-launch"
+dest = ".local/bin/emacs-launch"
+
+[[copy]]
+src = "desktops/waybar/bin/usage-bar"
+dest = ".local/bin/usage-bar"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-super-stamp"
+dest = ".local/bin/waybar-super-stamp"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-menu"
+dest = ".local/bin/waybar-menu"
+
+[[copy]]
+src = "desktops/waybar/bin/bar-tools"
+dest = ".local/bin/bar-tools"
+
+[[copy]]
+src = "desktops/sway/bin/sway-agents"
+dest = ".local/bin/sway-agents"
+
+[[copy]]
+src = "desktops/sway/bin/lockcore.py"
+dest = ".local/bin/lockcore.py"
+
+[[copy]]
+src = "desktops/sway/bin/lock-rain"
+dest = ".local/bin/lock-rain"
+
+[[copy]]
+src = "desktops/sway/bin/lock-coffee-break"
+dest = ".local/bin/lock-coffee-break"
+
+[[copy]]
+src = "desktops/sway/bin/sway-displays"
+dest = ".local/bin/sway-displays"
+
+[[copy]]
+src = "desktops/sway/bin/volume-osd"
+dest = ".local/bin/volume-osd"
+
+[[copy]]
+src = "desktops/sway/bin/brightness-osd"
+dest = ".local/bin/brightness-osd"
+
+[[copy]]
+src = "desktops/sway/bin/kbd-backlight"
+dest = ".local/bin/kbd-backlight"
+
+[[copy]]
+src = "desktops/gnome/cycle-ptyxis-palette.sh"
+dest = ".local/bin/cycle-ptyxis-palette"
+
+[[copy]]
+src = "desktops/hyprland/config/hypr/backgrounds/mandelbrot.png"
+dest = ".local/share/backgrounds/mandelbrot.png"
+
+[[copy]]
+src = "desktops/sway/swaylock/config"
+dest = ".config/swaylock/config"
+
+[[remove]]
+path = ".config/sway/config.d/waybar.conf"
+
+[[remove]]
+path = ".config/sway/config.d/volume.conf"
+
+[[remove]]
+path = ".config/waybar/modules.jsonc"

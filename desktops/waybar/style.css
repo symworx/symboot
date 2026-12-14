@@ -1,0 +1,286 @@
+* {
+  font-family: Adwaita Sans, sans-serif;
+  font-size: 9pt; /* text-size */
+  min-height: 0;
+}
+
+/* Bar chrome. Moonlight is the older dark purple. Ristretto is the brown. */
+window#waybar {
+  background: rgba(78, 52, 38, 0.94); /* chrome-bg */
+  color: #e6d9db; /* chrome-fg */
+  border-bottom: 1px solid rgba(166, 116, 82, 0.5); /* chrome-line */
+}
+
+#workspaces {
+  margin-left: 5px;
+}
+
+#workspaces button {
+  min-width: 0;
+  min-height: 0;
+  margin: 4px 2px; /* icon-fit */
+  padding: 0 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: #c4b4a8; /* chrome-muted */
+}
+
+#workspaces button label,
+#workspaces .workspace-label {
+  font-size: 9pt; /* text-size */
+}
+
+#workspaces button.empty,
+#workspaces button.persistent {
+  color: rgba(196, 180, 168, 0.45); /* chrome-faint */
+}
+
+#workspaces button.focused,
+#workspaces button.active {
+  background: rgba(243, 141, 112, 0.35); /* chrome-accent */
+  color: #f38d70; /* chrome-accent-fg */
+}
+
+#workspaces button:hover {
+  background: rgba(243, 141, 112, 0.45); /* chrome-accent-hover */
+}
+
+#custom-agents {
+  min-height: 0;
+  color: #e6d9db; /* chrome-fg */
+}
+
+/* Four dots. Click opens the dot menu. Themes are Look → Theme.
+   Pictures are drawn for 9 pt. An icon-size mark scales from that baseline.
+   An icon-fit mark is the vertical margin. It shrinks when a larger picture
+   would leave the 28px bar. */
+#custom-launch {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  padding: 0 4px;
+  margin: 1px 4px 1px 4px;
+  background: url("icons/theme.svg") center / 16px 16px no-repeat; /* icon-size 16 */
+}
+
+/* The robot picture is icons/robot.svg. Speakers are the 18px curved drawings. */
+#custom-agents {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  background: url("icons/robot.svg") center / 16px 16px no-repeat; /* icon-size 16 */
+}
+
+/* Usage chip. The picture is icons/chip.svg. Click opens the strip under the bar. */
+#custom-usage {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  background: url("icons/chip.svg") center / 16px 16px no-repeat; /* icon-size 16 */
+}
+
+#window,
+#clock,
+#custom-spotify,
+#network,
+#cpu,
+#tray {
+  padding: 0 6px;
+  margin: 0;
+}
+
+/* Right-side highlight matches the workspace pill. 4px corners.
+   The vertical inset is an icon-fit mark so the picture stays inside the bar. */
+#custom-privacy,
+#custom-usage,
+#custom-coffee,
+#custom-agents,
+#custom-tailscale,
+#custom-bluetooth,
+#custom-wifi,
+#pulseaudio,
+#battery {
+  margin: 4px 2px; /* icon-fit */
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+#pulseaudio {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  padding: 0 4px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 16px 16px; /* icon-size 16 */
+}
+
+#pulseaudio.vol-low {
+  background-image: url("icons/speaker-low.svg");
+}
+
+#pulseaudio.vol-mid {
+  background-image: url("icons/speaker-mid.svg");
+}
+
+#pulseaudio.vol-high {
+  background-image: url("icons/speaker-high.svg");
+}
+
+#pulseaudio.muted {
+  background-image: url("icons/speaker-disabled.svg");
+}
+
+#custom-launch:hover,
+#network:hover {
+  background-color: rgba(243, 141, 112, 0.28); /* chrome-accent-soft */
+}
+
+#custom-usage.on {
+  background-color: rgba(243, 141, 112, 0.35); /* chrome-accent */
+}
+
+#custom-privacy:hover,
+#custom-usage:hover,
+#custom-coffee:hover,
+#custom-agents:hover,
+#custom-tailscale:hover,
+#custom-bluetooth:hover,
+#custom-wifi:hover,
+#custom-spotify:hover,
+#pulseaudio:hover,
+#battery:hover {
+  background-color: rgba(243, 141, 112, 0.45); /* chrome-accent-hover */
+}
+
+#clock {
+  font-weight: 600;
+}
+
+#custom-privacy {
+  padding: 0;
+}
+
+#custom-privacy.active {
+  padding: 0 4px;
+  margin: 4px 2px; /* icon-fit */
+  color: #f9e2af;
+  font-size: 9pt; /* text-size */
+}
+
+#custom-privacy.attention {
+  color: #f38ba8;
+  font-weight: 700;
+  border: 1px solid #f38ba8;
+  border-radius: 4px;
+  background: rgba(243, 139, 168, 0.18);
+  padding: 0 4px;
+  margin: 4px 2px; /* icon-fit */
+}
+
+/* Battery pictures are copied from icon-sets by the Icons row. */
+#battery {
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 16px 16px; /* icon-size 16 */
+  padding-left: 22px; /* icon-size 22 */
+}
+
+#battery.bat-critical {
+  background-image: url("icons/battery-critical.svg");
+  color: #f38ba8;
+}
+
+#battery.bat-low {
+  background-image: url("icons/battery-low.svg");
+  color: #f9e2af;
+}
+
+#battery.bat-half {
+  background-image: url("icons/battery-half.svg");
+}
+
+#battery.bat-full {
+  background-image: url("icons/battery-full.svg");
+}
+
+/* Plugged and held uses the same bolt as charging. */
+#battery.charging,
+#battery.plugged,
+#battery.not-charging {
+  background-image: url("icons/battery-charge.svg");
+}
+
+/* Wi-Fi pictures. Weak, ok, and good are the Adwaita signal icons. */
+#custom-wifi {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 16px 16px; /* icon-size 16 */
+}
+
+#custom-wifi.wifi-weak {
+  background-image: url("icons/wifi-weak.svg");
+}
+
+#custom-wifi.wifi-ok {
+  background-image: url("icons/wifi-ok.svg");
+}
+
+#custom-wifi.wifi-good {
+  background-image: url("icons/wifi-good.svg");
+}
+
+/* Bluetooth rune. Dim while the radio is off. Full strength while it is on. */
+#custom-bluetooth {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  opacity: 0.45;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 16px 16px; /* icon-size 16 */
+  background-image: url("icons/bluetooth.svg");
+}
+
+#custom-bluetooth.on,
+#custom-bluetooth:hover {
+  opacity: 1;
+}
+
+/* Tailscale mark, between bluetooth and the agents robot.
+   Off is the darker nine-dot grid. On lights the connected dots. */
+#custom-tailscale {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 14.5px 14.5px; /* icon-size 14.5 */
+  background-image: url("icons/tailscale.svg");
+}
+
+#custom-tailscale.on {
+  background-image: url("icons/tailscale-on.svg");
+}
+
+/* Full mug with steam, centered. Off is the same stroke, faded.
+   On and hover use that stroke at full strength. */
+#custom-coffee {
+  font-size: 0;
+  min-width: 16px; /* icon-size 16 */
+  min-height: 16px; /* icon-size 16 */
+  opacity: 0.45;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 16px 16px; /* icon-size 16 */
+  background-image: url("icons/coffee.svg");
+}
+
+#custom-coffee.on,
+#custom-coffee:hover {
+  opacity: 1;
+  background-image: url("icons/coffee-on.svg");
+}

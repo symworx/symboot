@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a
+Changelog](https://keepachangelog.com/en/1.0.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `systools` installs `neovim`. `nvim` inside the toolbox reads `~/.config/nvim` from the mounted home. It is not a host wrapper.
+
+## [0.2.2] - 2026-12-09
+
+### Added
+
+- Adding `dev-rails` and `dev-ts` for ruby and typescript development
+
+### Changed
+
+- Sway and Hyprland app launches updated. 
+- Updates to keybindings/chorts across genreal workflow; alingning for consistency across setups.
+- The bar follows the desktop theme: Ristretto, Mandelbrot, or Midnight. 
+- Sway lock's Match theme paints glyph rain from the desktop palette. - `hypr-hue` leaves the wallpaper alone when `hyprpaper` is not installed.
+- Waybar drawings under `desktops/waybar/icons/` and `desktops/waybar/icon-sets/` keep the licenses in the `ATTRIBUTION.md` beside them. Project source stays Apache-2.0.
+
+## [0.2.1] - 2026-12-04
+
+### Added
+
+- `symboot feature list`, `feature install`, and `feature start` install one post-boot tool or infer image from this host's manifest. CoreOS has `ai-cli` and `infer-vulkan`. Fedora Server has `ai-cli`, `ollama`, `infer-rocm`, and `infer-cuda`.
+- `scripts/setup.sh --only FEATURE --yes` installs that same feature from a fresh clone, without a prompt. `--only` applies to CoreOS and Fedora Server.
+
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- `systools` installs `wl-clipboard`, `xclip`, and `xsel` so `gh auth login --clipboard` can copy the device code from the toolbox.
+- `scripts/project-dir.sh` asks for a primary project directory. The default is `~/worx`. Setup asks this first on every host and writes the absolute path to `~/.config/symboot/project-dir`.
+- `tools/install-ai-cli.sh` installs Kiro CLI (`kiro-cli`) from `https://cli.kiro.dev/install`. The selector is `kiro`.
+- `symboot update` copies this host's desktop session after a git pull. It does not build the toolbox, layer packages, or reboot. On Sway Atomic that session is Sway, and an already-installed Hyprland config is refreshed too.
+- `infer-vulkan` for the CoreOS host. Pins Ollama `0.40.18`. Vulkan for an RDNA3 iGPU the ROCm build does not target (tested: Radeon 780M, gfx1103).
+
+### Changed
+
+- Hyprland window rules and `hypr-keys` use `org.symworx`.
+- `hosts/sway.toml` still layers `emacs-pgtk` with `--ostree`. It does not copy an Emacs config.
+- `symboot desktop sway`, `hyprland`, and `gnome` refuse to copy onto Omarchy. The Foot installer does the same.
+- Rust formatting follows the org nightly rustfmt config (`rustfmt.toml`). Clippy stays `cargo clippy --workspace --all-targets -- -D warnings`.
+- CoreOS post-boot builds `infer-vulkan`. `infer-rocm` and `infer-cuda` stay on the Fedora Server host.
+- `infer-rocm` pins `docker.io/ollama/ollama:0.40.18-rocm`. `infer-cuda` pins `docker.io/ollama/ollama:0.40.18`, the default image, because Ollama does not publish a `:cuda` tag. The helper notes describe Fedora Server and any host with SELinux enforcing.
+
+## [0.1.0] - 2026-11-24
+
+### Added
+
+- `scripts/setup.sh` selects the host. Atomic desktops build systools, ask for the host CLIs, copy the Sway session on Sway Atomic, then ask for the other images.
+- Fedora CoreOS post-boot keeps packages in the OS image, asks for the AI CLIs, and asks to build the infer images. It does not layer packages or build an ISO.
+- Fedora Server installs the `dnf` list in `hosts/server.toml`, enables `firewalld` and `cockpit.socket`, and asks for Ollama.
+- `symboot install` builds the systools toolbox on Sway Atomic. `--desktop sway` copies the session in this repo. `--ostree` layers the listed packages and does not reboot. `--packages` is the Fedora Server `dnf` list.
+- Sway, Hyprland, and GNOME session files. `symboot desktop` copies one session and does not layer packages.
+- Toolbox images for the dev contexts, plus `infer-rocm` and `infer-cuda`.
+- Host installers for the official Grok, Claude Code, and Codex CLIs, and for Ollama.
+
+## Version Links
+
+[0.2.0]: https://github.com/symworx/symboot/releases/tag/v0.2.0
+[0.1.0]: https://github.com/symworx/symboot/releases/tag/v0.1.0

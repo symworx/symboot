@@ -1,0 +1,13 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Shared toolbox base. The tag is localhost/base:latest.
+# Other images in this repo, and private toolboxes outside it,
+# are FROM this image. Build it before those images.
+FROM registry.fedoraproject.org/fedora-toolbox:45
+
+# JoinNow and other tools call xdg-open. The Fedora script looks for a
+# browser inside the container, which these images do not have.
+COPY xdg-open /tmp/xdg-open
+RUN sudo install -m 0755 /tmp/xdg-open /usr/local/bin/xdg-open \
+    && sudo rm -f /tmp/xdg-open

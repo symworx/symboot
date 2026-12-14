@@ -1,0 +1,53 @@
+# Theme Day — Ptyxis palette
+# GrokDay accents on warm paper.
+# Light and Dark sections are the same so picking this palette pins day, regardless
+# of GNOME / Ptyxis interface-style.
+
+[Palette]
+Name=Theme Day
+
+[Light]
+Foreground=#262626
+Background=#F7F3E9
+Cursor=#D4783A
+TitlebarForeground=#262626
+TitlebarBackground=#E9E0CC
+Color0=#3A362E
+Color1=#CD3048
+Color2=#378E23
+Color3=#A27612
+Color4=#2F64D2
+Color5=#7D4BC6
+Color6=#0082AA
+Color7=#C9BFA8
+Color8=#6E6758
+Color9=#CD3048
+Color10=#378E23
+Color11=#C3691E
+Color12=#2F64D2
+Color13=#7D4BC6
+Color14=#0082AA
+Color15=#F7F3E9
+
+[Dark]
+Foreground=#262626
+Background=#F7F3E9
+Cursor=#D4783A
+TitlebarForeground=#262626
+TitlebarBackground=#E9E0CC
+Color0=#3A362E
+Color1=#CD3048
+Color2=#378E23
+Color3=#A27612
+Color4=#2F64D2
+Color5=#7D4BC6
+Color6=#0082AA
+Color7=#C9BFA8
+Color8=#6E6758
+Color9=#CD3048
+Color10=#378E23
+Color11=#C3691E
+Color12=#2F64D2
+Color13=#7D4BC6
+Color14=#0082AA
+Color15=#F7F3E9

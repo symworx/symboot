@@ -1,0 +1,4 @@
+# GNOME here is the shared terminal palettes, not a GNOME session.
+# symboot desktop gnome runs the palette installer, which also writes Foot.
+id = "gnome"
+variant_id = "any"

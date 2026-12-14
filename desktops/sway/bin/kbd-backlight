@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Keyboard backlight. Three minutes of idle, and sleep, turn it off.
+# The next key or a wake puts the previous level back.
+set -euo pipefail
+
+node() {
+    local found
+    shopt -s nullglob
+    for found in /sys/class/leds/*kbd_backlight; do
+        if [[ -r "$found/brightness" ]]; then
+            printf '%s' "$found"
+            return 0
+        fi
+    done
+    return 1
+}
+
+level() {
+    local found
+    found="$(node)" || return 1
+    printf '%s' "$(<"$found/brightness")"
+}
+
+apply() {
+    local found
+    found="$(node)" || return 1
+    busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+        org.freedesktop.login1.Session SetBrightness \
+        ssu leds "$(basename "$found")" "$1" >/dev/null
+}
+
+saved() {
+    printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/kbd-backlight.level"
+}
+
+off() {
+    local now file
+    now="$(level)" || return 0
+    [[ "$now" =~ ^[0-9]+$ ]] || return 0
+    if [[ "$now" != 0 ]]; then
+        file="$(saved)"
+        printf '%s\n' "$now" >"$file"
+        apply 0
+    fi
+}
+
+restore() {
+    local file now
+    file="$(saved)"
+    [[ -f "$file" ]] || return 0
+    now="$(<"$file")"
+    rm -f "$file"
+    [[ "$now" =~ ^[0-9]+$ ]] || return 0
+    apply "$now"
+}
+
+watch() {
+    local runtime lock
+    runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    lock="${runtime}/kbd-backlight.lock"
+    # flock stays held for the life of swayidle, so a reload does not
+    # start a second watcher.
+    exec flock -n "$lock" swayidle -w \
+        timeout 180 "$0 off" resume "$0 restore" \
+        before-sleep "$0 off" \
+        after-resume "$0 restore"
+}
+
+case "${1:-}" in
+    get) level ;;
+    set)
+        [[ "${2:-}" =~ ^[0-9]+$ ]] || exit 2
+        apply "$2"
+        ;;
+    off) off ;;
+    restore) restore ;;
+    watch) watch ;;
+    *)
+        echo "usage: kbd-backlight get|set LEVEL|off|restore|watch" >&2
+        exit 2
+        ;;
+esac

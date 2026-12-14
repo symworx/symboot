@@ -1,0 +1,17 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# infer-vulkan
+#
+# Ollama with Vulkan, for an iGPU the ROCm build does not cover.
+# gfx1103 is the gap we know about. Tried on a Radeon 780M.
+# Other chips in that family still need a run. CoreOS builds this
+# straight from the upstream tag, without localhost/base.
+# ========================================================= #
+
+ARG OLLAMA_VERSION=0.40.18
+FROM docker.io/ollama/ollama:${OLLAMA_VERSION}
+
+# 1, not true. Ollama ignores the word true and leaves Vulkan off.
+ENV OLLAMA_VULKAN=1

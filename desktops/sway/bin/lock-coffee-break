@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Paint the coffee-break lock picture.
+
+The ristretto canvas and five warm bars. One short phrase sits below
+the password ring. The center stays clear: swaylock draws its circle
+there. This writes a PNG and does not point the lock. lock-rain does that.
+"""
+
+import math
+import os
+import random
+import sys
+
+import cairo
+import gi
+
+gi.require_version("Pango", "1.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Pango, PangoCairo
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lockcore
+
+# Same hues as the ristretto wallpaper. No cool greys.
+CANVAS = (0x2C / 255, 0x25 / 255, 0x25 / 255)
+BARS = (
+    (0x78 / 255, 0x4D / 255, 0x42 / 255),
+    (0x93 / 255, 0x5B / 255, 0x4C / 255),
+    (0xF3 / 255, 0x8D / 255, 0x70 / 255),
+    (0xF9 / 255, 0xCC / 255, 0x6C / 255),
+    (0xFC / 255, 0xD6 / 255, 0x75 / 255),
+)
+CREAM = (0xFB / 255, 0xF6 / 255, 0xEC / 255)
+GOLD = (0xFC / 255, 0xD6 / 255, 0x75 / 255)
+SHADOW = (0x14 / 255, 0x0E / 255, 0x0E / 255)
+
+# Lowercase, one line. The first is the one asked for.
+PHRASES = (
+    "time for coffee",
+    "back in a sip",
+    "the kettle is on",
+    "one more cup",
+    "coffee first",
+    "brb, espresso",
+    "out for a refill",
+    "the good cup is brewing",
+    "steeping for a minute",
+    "be right back, coffee",
+    "the pot is still warm",
+)
+
+
+def _bars(ctx, width, height):
+    ctx.set_source_rgb(*CANVAS)
+    ctx.paint()
+    span = round(width * 0.20)
+    if span <= 0:
+        return
+    left = (width - span) / 2
+    # 14 slots: two per bar, one empty slot per gap. The gap is half a bar.
+    slots = (0, 0, None, 1, 1, None, 2, 2, None, 3, 3, None, 4, 4)
+    for index, shade in enumerate(slots):
+        if shade is None:
+            continue
+        x0 = left + span * index / len(slots)
+        x1 = left + span * (index + 1) / len(slots)
+        ctx.set_source_rgb(*BARS[shade])
+        ctx.rectangle(x0, 0, x1 - x0, height)
+        ctx.fill()
+
+
+def _stage(ctx, cx, cy):
+    """Dark disc the size of the password ring, so it sits on the canvas."""
+    grad = cairo.RadialGradient(cx, cy, 96, cx, cy, 132)
+    grad.add_color_stop_rgba(0, *CANVAS, 1)
+    grad.add_color_stop_rgba(1, *CANVAS, 0)
+    ctx.set_source(grad)
+    ctx.arc(cx, cy, 132, 0, math.tau)
+    ctx.fill()
+
+
+def _round_rect(ctx, x, y, w, h, r):
+    r = min(r, w / 2, h / 2)
+    ctx.new_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, math.pi * 1.5)
+    ctx.close_path()
+
+
+def _plate(ctx, x, y, w, h, unit):
+    """Dark plate, a warm shadow, and a gold hairline."""
+    radius = h / 2
+    for grow, alpha, drop in (
+        (16 * unit, 0.22, 6 * unit),
+        (8 * unit, 0.35, 3 * unit),
+    ):
+        _round_rect(
+            ctx,
+            x - grow,
+            y - grow * 0.35 + drop,
+            w + grow * 2,
+            h + grow * 1.2,
+            radius + grow,
+        )
+        ctx.set_source_rgba(*SHADOW, alpha)
+        ctx.fill()
+    _round_rect(ctx, x, y, w, h, radius)
+    ctx.set_source_rgb(*CANVAS)
+    ctx.fill()
+    _round_rect(ctx, x, y, w, h, radius)
+    ctx.set_source_rgba(*GOLD, 0.90)
+    ctx.set_line_width(max(2.0, 2.5 * unit))
+    ctx.stroke()
+
+
+def _phrase(ctx, cx, cy, width, height, unit):
+    """One cream line on a shaded plate, under the fixed 90px ring."""
+    layout = PangoCairo.create_layout(ctx)
+    font = Pango.FontDescription()
+    font.set_family("Adwaita Sans")
+    size = 42 * unit
+    font.set_absolute_size(size * Pango.SCALE)
+    layout.set_font_description(font)
+    layout.set_text(random.choice(PHRASES), -1)
+    text_w, text_h = layout.get_pixel_size()
+    limit = width * 0.80
+    if text_w > limit and text_w > 0:
+        size *= limit / text_w
+        font.set_absolute_size(size * Pango.SCALE)
+        layout.set_font_description(font)
+        text_w, text_h = layout.get_pixel_size()
+    pad_x = 28 * unit
+    pad_y = 14 * unit
+    pill_w = text_w + pad_x * 2
+    pill_h = text_h + pad_y * 2
+    # The ring is a fixed 90px radius plus 10px of thickness. The stage
+    # fades out at 132px. Start the pill below that, then keep it on screen.
+    y = cy + 148
+    floor = height - pill_h - 24
+    if y > floor:
+        y = max(cy + 140, floor)
+    x = cx - pill_w / 2
+    _plate(ctx, x, y, pill_w, pill_h, unit)
+    ctx.set_source_rgb(*CREAM)
+    ctx.move_to(x + pad_x, y + pad_y)
+    PangoCairo.show_layout(ctx, layout)
+
+
+def paint(path):
+    width, height = lockcore.screen_size()
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+    ctx = cairo.Context(surface)
+    cx = width / 2
+    cy = height / 2
+    unit = min(width, height) / 1200.0
+
+    _bars(ctx, width, height)
+    _stage(ctx, cx, cy)
+    _phrase(ctx, cx, cy, width, height, unit)
+    lockcore.write_png(surface, path)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "paint"
+    if cmd in ("paint", "preview"):
+        if len(sys.argv) > 2:
+            dest = sys.argv[2]
+        elif cmd == "preview":
+            dest = "/tmp/coffee-break-preview.png"
+        else:
+            dest = lockcore.image_path("coffee-break.png")
+        paint(dest)
+        print(dest)
+        return 0
+    print("usage: lock-coffee-break [paint|preview] [png]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

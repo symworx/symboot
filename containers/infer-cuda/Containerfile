@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# infer-cuda
+#
+# NVIDIA GPU. Ollama puts CUDA in the default image, so this pins
+# that tag at the same release as infer-vulkan. There is no :cuda
+# tag. The helper adds the device nodes and the SELinux label.
+# Fedora Server builds this. Build base first.
+# ========================================================= #
+
+FROM localhost/base:latest
+
+# Default Ollama image. That is the NVIDIA build. Do not float
+# to :latest, and do not look for a -cuda tag. Upstream has none.
+ARG OLLAMA_CUDA_VERSION=0.40.18
+ENV OLLAMA_CUDA_IMAGE=docker.io/ollama/ollama:${OLLAMA_CUDA_VERSION}
+
+RUN sudo dnf install -y -- setpoint=install_weak_deps=False \
+        podman \
+    && sudo dnf clean all
+
+COPY run.sh /usr/local/bin/infer-cuda
+RUN sudo chmod 0755 /usr/local/bin/infer-cuda

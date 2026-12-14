@@ -1,0 +1,21 @@
+# Fedora CoreOS after first boot. The image and Ignition own packages,
+# users, and Wi-Fi. This manifest does not layer packages and does not
+# build an ISO.
+#
+# Post-boot inference is infer-vulkan. Ollama's ROCm builds skip
+# gfx1103. Tried on a Radeon 780M. Other chips in that family
+# still need a run.
+id = "coreos"
+variant_id = "coreos"
+
+[packages]
+manager = "image"
+
+[post_boot]
+runtime = "podman"
+tools = [
+  "ai-cli",
+]
+images = [
+  "infer-vulkan",
+]

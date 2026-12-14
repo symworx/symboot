@@ -1,0 +1,52 @@
+# Theme Unicorn Pearl — Ptyxis palette
+# Lilac pearl, deepened mane.
+# Light and Dark sections are the same so picking this palette pins pearl.
+
+[Palette]
+Name=Theme Unicorn Pearl
+
+[Light]
+Foreground=#1B1328
+Background=#FBF8FF
+Cursor=#8B5508
+TitlebarForeground=#1B1328
+TitlebarBackground=#EDE6F4
+Color0=#1B1328
+Color1=#9F1239
+Color2=#0B6B5C
+Color3=#8B5508
+Color4=#1558B0
+Color5=#A21D5A
+Color6=#0A5F73
+Color7=#C8B6DC
+Color8=#5C4C74
+Color9=#9F1239
+Color10=#0B6B5C
+Color11=#9A3412
+Color12=#1558B0
+Color13=#6D28D9
+Color14=#0A5F73
+Color15=#FBF8FF
+
+[Dark]
+Foreground=#1B1328
+Background=#FBF8FF
+Cursor=#8B5508
+TitlebarForeground=#1B1328
+TitlebarBackground=#EDE6F4
+Color0=#1B1328
+Color1=#9F1239
+Color2=#0B6B5C
+Color3=#8B5508
+Color4=#1558B0
+Color5=#A21D5A
+Color6=#0A5F73
+Color7=#C8B6DC
+Color8=#5C4C74
+Color9=#9F1239
+Color10=#0B6B5C
+Color11=#9A3412
+Color12=#1558B0
+Color13=#6D28D9
+Color14=#0A5F73
+Color15=#FBF8FF

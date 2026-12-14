@@ -1,0 +1,34 @@
+# Fedora Server after Anaconda. dnf can install this list. Lid, sleep,
+# and BIOS policy for a laptop stay in the private host tree.
+id = "server"
+variant_id = "server"
+
+[packages]
+manager = "dnf"
+names = [
+  "podman",
+  "cockpit-podman",
+  "firewalld",
+  "fwupd",
+  "git",
+  "tmux",
+  "htop",
+  "vim-enhanced",
+]
+
+[services]
+enable = [
+  "firewalld.service",
+  "cockpit.socket",
+]
+
+[post_boot]
+runtime = "podman"
+tools = [
+  "ai-cli",
+  "ollama",
+]
+images = [
+  "infer-rocm",
+  "infer-cuda",
+]

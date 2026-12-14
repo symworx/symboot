@@ -1,0 +1,47 @@
+# Sway Atomic (VARIANT_ID=sway-atomic). Paths are relative to --root.
+# That root is a private host tree. The public session is `symboot desktop sway`.
+# --ostree layers emacs-pgtk. This file does not copy an Emacs config.
+id = "sway"
+variant_id = "sway-atomic"
+
+[[copy]]
+src = "host/linux/fedora-atomic/sway/sway/config.d"
+dest = ".config/sway/config.d"
+
+[[copy]]
+src = "desktops/waybar/config.jsonc"
+dest = ".config/waybar/config.jsonc"
+
+[[copy]]
+src = "desktops/waybar/style.css"
+dest = ".config/waybar/style.css"
+
+[[copy]]
+src = "desktops/waybar/usage.jsonc"
+dest = ".config/waybar/usage.jsonc"
+
+[[copy]]
+src = "desktops/waybar/usage.css"
+dest = ".config/waybar/usage.css"
+
+# Foot colors are desktops/foot/install.sh. That script writes one theme
+# per palette. A static copy of foot.ini cannot do that.
+
+[[remove]]
+path = ".config/sway/config.d/waybar.conf"
+
+[[remove]]
+path = ".config/sway/config.d/volume.conf"
+
+[ostree]
+packages = [
+  "emacs-pgtk",
+  "ripgrep",
+  "pandoc",
+  "gcc",
+  "cmake",
+  "make",
+  "libtool",
+  "neovim",
+  "tmux",
+]

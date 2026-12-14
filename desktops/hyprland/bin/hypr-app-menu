@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Type-to-search launcher for .desktop applications."""
+
+import configparser
+import os
+import subprocess
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+
+def desktop_dirs():
+    home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    extra = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    dirs = [home / "applications"]
+    dirs.extend(Path(item) / "applications" for item in extra.split(":") if item)
+    return dirs
+
+
+def load_apps():
+    apps = []
+    seen = set()
+    for directory in desktop_dirs():
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.desktop")):
+            if path.name in seen:
+                continue
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                parser.read(path, encoding="utf-8")
+            except (configparser.Error, OSError, UnicodeError):
+                continue
+            if not parser.has_section("Desktop Entry"):
+                continue
+            entry = parser["Desktop Entry"]
+            if entry.get("Type", "Application") != "Application":
+                continue
+            if entry.getboolean("NoDisplay", fallback=False):
+                continue
+            if entry.getboolean("Hidden", fallback=False):
+                continue
+            name = entry.get("Name")
+            if not name:
+                continue
+            seen.add(path.name)
+            apps.append(
+                {
+                    "name": name,
+                    "generic": entry.get("GenericName", ""),
+                    "keywords": entry.get("Keywords", ""),
+                    "path": str(path),
+                    "id": path.name,
+                    "icon": entry.get("Icon", ""),
+                    "terminal": entry.getboolean("Terminal", fallback=False),
+                    "exec": entry.get("Exec", ""),
+                }
+            )
+    apps.sort(key=lambda app: app["name"].casefold())
+    return apps
+
+
+def matches(app, query):
+    if not query:
+        return True
+    haystack = " ".join(
+        (app["name"], app["generic"], app["keywords"], app["id"])
+    ).casefold()
+    return all(part in haystack for part in query.casefold().split())
+
+
+def menu_keys(action):
+    script = os.path.expanduser("~/.local/bin/menu-keys")
+    if not os.access(script, os.X_OK):
+        return
+    subprocess.run([script, action], check=False)
+
+
+def launch(app):
+    env = os.environ.copy()
+    # GNOME Settings refuses to start unless the session claims to be GNOME.
+    if app["id"] in {"gnome-control-center.desktop", "org.gnome.Settings.desktop"}:
+        env["XDG_CURRENT_DESKTOP"] = "GNOME"
+    if app["terminal"] and app["exec"]:
+        command = app["exec"]
+        for code in ("%f", "%F", "%u", "%U", "%i", "%c", "%k"):
+            command = command.replace(code, "")
+        subprocess.Popen(
+            ["ptyxis", "--new-window", "--", "sh", "-c", command],
+            start_new_session=True,
+            env=env,
+        )
+        return
+    subprocess.Popen(
+        ["gio", "launch", app["path"]],
+        start_new_session=True,
+        env=env,
+    )
+
+
+class AppMenu(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.symworx.HyprAppMenu")
+        self.apps = load_apps()
+        self.shown = []
+
+    def do_activate(self):
+        windows = self.get_windows()
+        if windows:
+            windows[0].present()
+            return
+
+        self.window = Gtk.ApplicationWindow(application=self, title="Apps")
+        self.window.set_default_size(520, 480)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+
+        self.entry = Gtk.SearchEntry()
+        self.entry.set_placeholder_text("Type an application")
+        box.append(self.entry)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        scroll.set_child(self.list)
+        box.append(scroll)
+
+        self.window.set_child(box)
+        self.entry.connect("search-changed", self.on_search)
+        self.entry.connect("activate", self.on_activate)
+        self.list.connect("row-activated", self.on_row)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.window.add_controller(keys)
+
+        self.refill("")
+        self.window.present()
+        self.entry.grab_focus()
+        menu_keys("suspend")
+
+    def refill(self, query):
+        child = self.list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.list.remove(child)
+            child = nxt
+
+        self.shown = [app for app in self.apps if matches(app, query)]
+        for app in self.shown:
+            row = Gtk.ListBoxRow()
+            line = Gtk.Box(spacing=10)
+            if app["icon"]:
+                image = Gtk.Image.new_from_icon_name(app["icon"])
+                image.set_pixel_size(24)
+                line.append(image)
+            label = Gtk.Label(label=app["name"], xalign=0, hexpand=True)
+            line.append(label)
+            row.set_child(line)
+            self.list.append(row)
+        first = self.list.get_row_at_index(0)
+        if first is not None:
+            self.list.select_row(first)
+
+    def on_search(self, entry):
+        self.refill(entry.get_text())
+
+    def selected_app(self):
+        row = self.list.get_selected_row()
+        if row is None:
+            return None
+        index = row.get_index()
+        if index < 0 or index >= len(self.shown):
+            return None
+        return self.shown[index]
+
+    def open_selected(self):
+        app = self.selected_app()
+        if app is None:
+            return
+        launch(app)
+        self.quit()
+
+    def on_activate(self, _entry):
+        self.open_selected()
+
+    def on_row(self, _list, _row):
+        self.open_selected()
+
+    def move(self, delta):
+        row = self.list.get_selected_row()
+        if row is None:
+            return
+        nxt = self.list.get_row_at_index(row.get_index() + delta)
+        if nxt is not None:
+            self.list.select_row(nxt)
+            nxt.grab_focus()
+            self.entry.grab_focus()
+
+    def do_shutdown(self):
+        menu_keys("restore")
+        Gtk.Application.do_shutdown(self)
+
+    def on_key(self, _controller, keyval, _keycode, state):
+        super_held = bool(state & Gdk.ModifierType.SUPER_MASK)
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+        if keyval == Gdk.KEY_Down or (super_held and keyval in (Gdk.KEY_j, Gdk.KEY_J)):
+            self.move(1)
+            return True
+        if keyval == Gdk.KEY_Up or (super_held and keyval in (Gdk.KEY_k, Gdk.KEY_K)):
+            self.move(-1)
+            return True
+        return False
+
+
+if __name__ == "__main__":
+    raise SystemExit(AppMenu().run(None))

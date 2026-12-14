@@ -1,0 +1,52 @@
+# Theme Unicorn — Ptyxis palette
+# Twilight sky, bright mane.
+# Light and Dark sections are the same so picking this palette pins twilight.
+
+[Palette]
+Name=Theme Unicorn
+
+[Light]
+Foreground=#F6F0FB
+Background=#1B1328
+Cursor=#FFC44D
+TitlebarForeground=#F6F0FB
+TitlebarBackground=#241A36
+Color0=#0E0A16
+Color1=#FF6B8A
+Color2=#3DCFB6
+Color3=#F0C14D
+Color4=#5EC4FF
+Color5=#FF6B9D
+Color6=#4ED8E8
+Color7=#D9CDE8
+Color8=#8E7EAA
+Color9=#FF6B8A
+Color10=#3DCFB6
+Color11=#FFC44D
+Color12=#5EC4FF
+Color13=#C9A0FF
+Color14=#4ED8E8
+Color15=#F6F0FB
+
+[Dark]
+Foreground=#F6F0FB
+Background=#1B1328
+Cursor=#FFC44D
+TitlebarForeground=#F6F0FB
+TitlebarBackground=#241A36
+Color0=#0E0A16
+Color1=#FF6B8A
+Color2=#3DCFB6
+Color3=#F0C14D
+Color4=#5EC4FF
+Color5=#FF6B9D
+Color6=#4ED8E8
+Color7=#D9CDE8
+Color8=#8E7EAA
+Color9=#FF6B8A
+Color10=#3DCFB6
+Color11=#FFC44D
+Color12=#5EC4FF
+Color13=#C9A0FF
+Color14=#4ED8E8
+Color15=#F6F0FB

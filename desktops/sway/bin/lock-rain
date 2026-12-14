@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""Choose the swaylock picture.
+
+Match theme paints the glyph rain for the desktop theme: Ristretto,
+Mandelbrot, or Midnight. Every distinct color in that palette is a
+falling column. The field is darker than the canvas. Each column's head
+stays in the middle of the value range, and the tail stays mid-low.
+A brighter copy of the same hue is not a second column. Foot colors do
+not change this picture. Look → Lock can pin the desktop, the green
+rain, the multi-color rain, or the coffee break. The desktop picture
+keeps its own file. Its password ring uses that same desktop palette.
+swaylock still cannot animate.
+`lock` paints a new coffee line when that picture is showing, then
+starts swaylock. The other commands do not start a lock.
+"""
+
+import os
+import random
+import subprocess
+import sys
+
+import cairo
+import gi
+
+gi.require_version("Pango", "1.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Pango, PangoCairo
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lockcore
+
+ALPHABET = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789"
+CELL_W = 16
+CELL_H = 22
+TRAIL = 18
+MODES = ("theme", "desktop", "green", "multi", "coffee", "sway")
+LABELS = {
+    "theme": "Match theme",
+    "desktop": "Desktop",
+    "green": "Glyph rain",
+    "multi": "Glyph rain, multi-color",
+    "coffee": "Coffee break",
+    "sway": "Sway",
+}
+
+# Desktop themes. Mandelbrot's list is the hue bands sampled from
+# desktops/hyprland/config/hypr/backgrounds/mandelbrot.png.
+# repeat marks the color that should lead the rain when the field is
+# one hue and the other colors are a fringe.
+SOURCES = {
+    "ristretto": {
+        "canvas": "#2C2525",
+        "foreground": "#E6D9DB",
+        "accent": "#F38D70",
+        "colors": ["#784D42", "#935B4C", "#F38D70", "#F9CC6C", "#FCD675"],
+    },
+    "mandelbrot": {
+        "canvas": "#06060C",
+        "foreground": "#D6E4FA",
+        "accent": "#1248D4",
+        "repeat": "#1248D4",
+        "colors": [
+            "#A34021", "#8E6F24", "#758E31", "#3BB361", "#21AA88", "#137FB5", "#1248D4",
+        ],
+    },
+    "midnight": {
+        "canvas": "#101012",
+        "foreground": "#E4E4E8",
+        "accent": "#B4B4BA",
+        "colors": ["#8E8E96", "#B4B4BA", "#6A6A72"],
+    },
+}
+PALETTE_ALIASES = {
+    "theme-ristretto": "ristretto",
+}
+WALLPAPERS = {
+    "ristretto": "ristretto",
+    "mandelbrot": "mandelbrot",
+    "midnight": "midnight",
+}
+# Filled after the color math below. Match theme reads this by bar id.
+PALETTES = {}
+
+
+def label_for(mode):
+    return LABELS.get(resolve(mode), mode)
+
+
+def current_theme():
+    """Desktop theme. The bar file, then the wallpaper. Foot is separate."""
+    home = lockcore.config_home()
+    names = []
+    chrome = os.path.join(home, "desktop", "bar-chrome")
+    try:
+        names.append(open(chrome, encoding="utf-8").read().strip())
+    except OSError:
+        pass
+    names.append(lockcore.background_id())
+    for name in names:
+        if name and palette_for(name):
+            return name
+    return ""
+
+
+def palette_for(theme):
+    theme = PALETTE_ALIASES.get(theme, theme)
+    return PALETTES.get(theme)
+
+
+def wallpaper_palette(background):
+    """Palette for a desktop-background id. Empty when the id is unknown."""
+    return PALETTES.get(WALLPAPERS.get(background, ""))
+
+
+def resolve(mode):
+    if mode != "theme":
+        return mode
+    if palette_for(current_theme()):
+        return "theme"
+    return "green"
+
+
+def sway_default_image():
+    """Picture from the system swaylock config, then the Fedora default."""
+    image = ""
+    try:
+        for line in open("/etc/swaylock/config", encoding="utf-8"):
+            stripped = line.strip()
+            if stripped.startswith("image="):
+                image = stripped.split("=", 1)[1].strip()
+                break
+    except OSError:
+        image = ""
+    if image.startswith(("~/", "$HOME/", "${HOME}/")):
+        image = os.path.expanduser(image.replace("${HOME}", "~").replace("$HOME", "~"))
+    if image and os.path.isfile(image):
+        return image
+    fallback = "/usr/share/backgrounds/default.jxl"
+    if os.path.isfile(fallback):
+        return fallback
+    return lockcore.image_path("glyph-rain.png")
+
+
+def green_shade(age):
+    if age == 0:
+        return (0.906, 1.0, 0.937)
+    if age < 3:
+        return (0.451, 0.961, 0.604)
+    fade = 1 - age / TRAIL
+    return (8 / 255, (28 + 120 * fade) / 255, 22 / 255)
+
+
+def column_hue(col):
+    """One hue per falling line. 137 degrees keeps neighbors apart."""
+
+    def channel(hue, sat, val, offset):
+        k = (offset + hue * 6) % 6
+        return val - val * sat * max(0, min(k, 4 - k, 1))
+
+    hue = ((col * 137) % 360) / 360
+    sat, val = 0.70, 0.96
+    return tuple(
+        round(channel(hue, sat, val, offset) * 255) for offset in (5, 3, 1)
+    )
+
+
+def as_rgb(color):
+    if isinstance(color, str):
+        color = color.lstrip("#")
+        return tuple(int(color[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    return color
+
+
+def mix(a, b, t):
+    return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+
+
+def hsl(rgb):
+    red, green, blue = rgb
+    high, low = max(rgb), min(rgb)
+    light = (high + low) / 2
+    if high == low:
+        return 0.0, 0.0, light
+    span = high - low
+    sat = span / (2 - high - low) if light > 0.5 else span / (high + low)
+    if high == red:
+        hue = ((green - blue) / span) % 6
+    elif high == green:
+        hue = (blue - red) / span + 2
+    else:
+        hue = (red - green) / span + 4
+    return hue / 6, sat, light
+
+
+def hsl_rgb(hue, sat, light):
+    def channel(index):
+        k = (index + hue * 12) % 12
+        amount = sat * min(light, 1 - light)
+        return light - amount * max(-1, min(k - 3, 9 - k, 1))
+
+    return (channel(0), channel(8), channel(4))
+
+
+def rgb_hex(rgb):
+    return "#" + "".join(
+        f"{max(0, min(255, round(channel * 255))):02X}" for channel in rgb
+    )
+
+
+def hue_distance(left, right):
+    span = abs(left - right)
+    return min(span, 1 - span)
+
+
+def relative_luminance(rgb):
+    def channel(value):
+        if value <= 0.04045:
+            return value / 12.92
+        return ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(part) for part in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast_ratio(left, right):
+    lighter = max(relative_luminance(left), relative_luminance(right))
+    darker = min(relative_luminance(left), relative_luminance(right))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def lightness_for(hue, sat, base, target, low, high):
+    """Lightness whose contrast against base meets target, inside the cap."""
+    for _ in range(16):
+        mid = (low + high) / 2
+        if contrast_ratio(hsl_rgb(hue, sat, mid), base) < target:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def base_color(canvas):
+    """A field darker than the palette canvas. Light paper becomes a dark tint."""
+    rgb = as_rgb(canvas)
+    hue, sat, light = hsl(rgb)
+    chroma = max(rgb) - min(rgb)
+    if light > 0.55:
+        tint = 0.12 if chroma < 0.15 else min(max(sat, 0.08), 0.28)
+        return hsl_rgb(hue, tint, 0.055)
+    tint = min(max(sat, 0.10), 0.42)
+    # A mid canvas such as amber is still darkened to the same night field
+    # as the other lock pictures. An already-dark canvas only steps down.
+    if light > 0.24:
+        return hsl_rgb(hue, tint, 0.06)
+    return hsl_rgb(hue, tint, max(0.040, light * 0.42))
+
+
+def text_color(foreground, canvas):
+    rgb = as_rgb(foreground)
+    hue, sat, _light = hsl(rgb)
+    chroma = max(rgb) - min(rgb)
+    if chroma < 0.06:
+        hue, _sat, _light = hsl(as_rgb(canvas))
+        sat = 0.08
+    elif chroma < 0.15:
+        sat = 0.10
+    else:
+        sat = min(sat, 0.20)
+    return rgb_hex(hsl_rgb(hue, sat, 0.78))
+
+
+def distinct_colors(colors):
+    """Drop a later color within 10 degrees of one already kept.
+
+    The rain gives every column the same role for lightness, so a bright
+    twin of a hue would paint the same trail twice.
+    """
+    kept = []
+    hues = []
+    for color in colors:
+        rgb = as_rgb(color)
+        hue, _sat, _light = hsl(rgb)
+        if any(hue_distance(hue, earlier) < 10 / 360 for earlier in hues):
+            continue
+        kept.append(color)
+        hues.append(hue)
+    return kept or colors[:1]
+
+
+def shade_pair(color, base):
+    """Head near contrast 4. Ink near contrast 2.2. Both capped in the mid range."""
+    rgb = as_rgb(color)
+    hue, sat, _light = hsl(rgb)
+    chroma = max(rgb) - min(rgb)
+    if chroma < 0.12:
+        # A grey theme stays grey. A tint here would paint a hue it does not have.
+        head_sat, ink_sat = 0.0, 0.0
+    else:
+        head_sat = min(max(sat * 0.82, 0.32), 0.55)
+        ink_sat = min(max(sat * 0.68, 0.26), 0.42)
+    head_light = lightness_for(hue, head_sat, base, 4.0, 0.28, 0.56)
+    ink_light = lightness_for(hue, ink_sat, base, 2.15, 0.16, 0.36)
+    if ink_light > head_light - 0.08:
+        ink_light = max(0.16, head_light - 0.10)
+    return (
+        rgb_hex(hsl_rgb(hue, head_sat, head_light)),
+        rgb_hex(hsl_rgb(hue, ink_sat, ink_light)),
+    )
+
+
+def wrong_color(colors, base, accent):
+    """The palette's red, when it has one. Otherwise a quiet error rose.
+
+    The error ring stays off the accent, so a one-color rain still shows
+    a wrong password as a different color.
+    """
+    # Wrapped reds (rose, crimson) win over orange, which also sits near hue 0.
+    wrapped = []
+    nearest = None
+    nearest_distance = 1
+    for color in colors:
+        hue = hsl(as_rgb(color))[0]
+        distance = hue_distance(hue, 0)
+        if hue >= 1 - (18 / 360):
+            wrapped.append(color)
+        if distance < nearest_distance:
+            nearest_distance = distance
+            nearest = color
+    if wrapped:
+        nearest = min(wrapped, key=lambda color: hue_distance(hsl(as_rgb(color))[0], 0))
+    elif nearest is None or nearest_distance > 18 / 360:
+        nearest = "#C45A6A"
+    head, _ink = shade_pair(nearest, base)
+    ring, _ink = shade_pair(accent, base)
+    if head.lower() == ring.lower():
+        head, _ink = shade_pair("#C45A6A", base)
+    return head
+
+
+def verify_color(accent, colors, pairs):
+    """A rain color about a third of the wheel away from the accent."""
+    accent_hue = hsl(as_rgb(accent))[0]
+    target = (accent_hue + 1 / 3) % 1
+    best_head = pairs[0][0]
+    best_distance = 1
+    for color, pair in zip(colors, pairs):
+        if color.lower() == accent.lower():
+            continue
+        hue = hsl(as_rgb(color))[0]
+        distance = hue_distance(hue, target)
+        if distance < best_distance:
+            best_distance = distance
+            best_head = pair[0]
+    return best_head
+
+
+def repeat_accent(colors, pairs, accent):
+    """Put the accent between the other colors so a blue field stays blue."""
+    lead = None
+    others = []
+    for color, pair in zip(colors, pairs):
+        if lead is None and color.lower() == accent.lower():
+            lead = pair
+        else:
+            others.append(pair)
+    if lead is None or not others:
+        return pairs
+    # Two accent columns per fringe color. A blue picture stays blue.
+    weighted = []
+    for other in others:
+        weighted.append(lead)
+        weighted.append(lead)
+        weighted.append(other)
+    return weighted
+
+
+def build_palette(source):
+    base = base_color(source["canvas"])
+    colors = distinct_colors(source["colors"])
+    pairs = [shade_pair(color, base) for color in colors]
+    accent = source["accent"]
+    ring, _ink = shade_pair(accent, base)
+    shown = pairs
+    if source.get("repeat"):
+        shown = repeat_accent(colors, pairs, source["repeat"])
+    return {
+        "base": rgb_hex(base),
+        "heads": [head for head, _ink in shown],
+        "inks": [ink for _head, ink in shown],
+        "text": text_color(source["foreground"], source["canvas"]),
+        "wrong": wrong_color(colors, base, accent),
+        "ring": ring,
+        "verify": verify_color(accent, colors, pairs),
+    }
+
+
+PALETTES.update({name: build_palette(source) for name, source in SOURCES.items()})
+
+
+def glyph_shade(age, head, ink, base):
+    """Head is the palette color. The tail stops at the mid-low ink."""
+    head = as_rgb(head)
+    ink = as_rgb(ink)
+    base = as_rgb(base)
+    floor = mix(base, ink, 0.72)
+    if age == 0:
+        return head
+    if age < 3:
+        return mix(ink, head, 0.45)
+    fade = 1 - (age - 2) / (TRAIL - 2)
+    return mix(floor, ink, max(fade, 0))
+
+
+def hex_color(color, alpha="ff"):
+    rgb = as_rgb(color)
+    return "".join(f"{max(0, min(255, round(channel * 255))):02X}" for channel in rgb) + alpha
+
+
+def indicator_colors(palette):
+    """Password ring in the same palette as the rain."""
+    base = palette["base"]
+    text = palette["text"]
+    wrong = palette["wrong"]
+    ring = palette["ring"]
+    verify = palette["verify"]
+    inside = hex_color(base, "e6")
+    return {
+        "inside-color": inside,
+        "inside-clear-color": inside,
+        "inside-ver-color": inside,
+        "inside-wrong-color": inside,
+        "ring-color": hex_color(ring),
+        "ring-clear-color": hex_color(text),
+        "ring-ver-color": hex_color(verify),
+        "ring-wrong-color": hex_color(wrong),
+        "line-color": "00000000",
+        "line-clear-color": "00000000",
+        "line-ver-color": "00000000",
+        "line-wrong-color": "00000000",
+        "separator-color": "00000000",
+        "key-hl-color": hex_color(verify),
+        "bs-hl-color": hex_color(wrong),
+        "text-color": hex_color(text),
+        "text-clear-color": hex_color(text),
+        "text-ver-color": hex_color(verify),
+        "text-wrong-color": hex_color(wrong),
+    }
+
+
+def hue_shade(age, hue):
+    def mix(channel, fade, toward_white):
+        base = channel / 255
+        if toward_white:
+            return base + (1 - base) * 0.72
+        return base * fade
+
+    if age == 0:
+        return tuple(mix(channel, 1, True) for channel in hue)
+    if age < 3:
+        return tuple(channel / 255 for channel in hue)
+    fade = 1 - age / TRAIL
+    return tuple(mix(channel, fade, False) for channel in hue)
+
+
+def paint_rain(path, multi):
+    width, height = lockcore.screen_size()
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+    ctx = cairo.Context(surface)
+    ctx.set_source_rgb(5 / 255, 8 / 255, 6 / 255)
+    ctx.paint()
+
+    layout = PangoCairo.create_layout(ctx)
+    font = Pango.FontDescription()
+    font.set_family("Noto Sans Mono CJK JP")
+    font.set_absolute_size(16 * Pango.SCALE)
+    layout.set_font_description(font)
+
+    cols = max(1, width // CELL_W)
+    rows = max(1, height // CELL_H)
+    rng = random.Random()
+    for col in range(cols):
+        head = rng.randrange(rows)
+        hue = column_hue(col)
+        for row in range(rows):
+            age = head - row
+            if age < 0 or age >= TRAIL:
+                continue
+            layout.set_text(rng.choice(ALPHABET), -1)
+            if multi:
+                ctx.set_source_rgb(*hue_shade(age, hue))
+            else:
+                ctx.set_source_rgb(*green_shade(age))
+            ctx.move_to(col * CELL_W, row * CELL_H)
+            PangoCairo.show_layout(ctx, layout)
+
+    lockcore.write_png(surface, path)
+
+
+def paint_palette(path, palette):
+    """Glyph rain on a darker field, in one desktop palette."""
+    width, height = lockcore.screen_size()
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+    ctx = cairo.Context(surface)
+    base = as_rgb(palette["base"])
+    ctx.set_source_rgb(*base)
+    ctx.paint()
+
+    layout = PangoCairo.create_layout(ctx)
+    font = Pango.FontDescription()
+    font.set_family("Noto Sans Mono CJK JP")
+    font.set_absolute_size(16 * Pango.SCALE)
+    layout.set_font_description(font)
+
+    cols = max(1, width // CELL_W)
+    rows = max(1, height // CELL_H)
+    heads = palette["heads"]
+    inks = palette["inks"]
+    rng = random.Random()
+    for col in range(cols):
+        head_row = rng.randrange(rows)
+        slot = col % len(heads)
+        for row in range(rows):
+            age = head_row - row
+            if age < 0 or age >= TRAIL:
+                continue
+            layout.set_text(rng.choice(ALPHABET), -1)
+            ctx.set_source_rgb(*glyph_shade(age, heads[slot], inks[slot], base))
+            ctx.move_to(col * CELL_W, row * CELL_H)
+            PangoCairo.show_layout(ctx, layout)
+
+    lockcore.write_png(surface, path)
+
+
+def paint_coffee(path):
+    script = lockcore.sibling("lock-coffee-break")
+    subprocess.check_call([script, "paint", path], stdout=subprocess.DEVNULL)
+
+
+def apply(mode, paint=True):
+    mode = resolve(mode)
+    if mode == "sway":
+        image = sway_default_image()
+        colors = lockcore.SWAY_COLORS
+        if image == lockcore.image_path("glyph-rain.png"):
+            colors = lockcore.RAIN_COLORS
+            if paint or not os.path.isfile(image):
+                paint_rain(image, multi=False)
+        lockcore.point_locks(image, image)
+        lockcore.apply_indicator(colors)
+        return image
+    if mode == "coffee":
+        image = lockcore.image_path("coffee-break.png")
+        paint_coffee(image)
+        lockcore.point_locks(image, image)
+        lockcore.apply_indicator(lockcore.COFFEE_COLORS)
+        return image
+    if mode == "desktop":
+        sway, hypr = lockcore.desktop_images()
+        lockcore.point_locks(sway, hypr)
+        palette = wallpaper_palette(lockcore.background_id())
+        if palette:
+            lockcore.apply_indicator(indicator_colors(palette))
+        else:
+            lockcore.apply_indicator(lockcore.RAIN_COLORS)
+        return sway
+    if mode == "theme":
+        palette = palette_for(current_theme())
+        image = lockcore.image_path("glyph-rain.png")
+        if paint:
+            paint_palette(image, palette)
+        lockcore.point_locks(image, image)
+        lockcore.apply_indicator(indicator_colors(palette))
+        return image
+    image = lockcore.image_path("glyph-rain.png")
+    if paint:
+        paint_rain(image, multi=(mode == "multi"))
+    lockcore.point_locks(image, image)
+    lockcore.apply_indicator(lockcore.RAIN_COLORS)
+    return image
+
+
+def preview(mode, dest):
+    mode = resolve(mode)
+    if mode == "coffee":
+        paint_coffee(dest)
+        return
+    if mode == "sway":
+        return
+    if mode == "theme":
+        paint_palette(dest, palette_for(current_theme()))
+        return
+    paint_rain(dest, multi=(mode == "multi"))
+
+
+def lock_screen():
+    """Start swaylock. A coffee picture gets a new phrase first."""
+    mode = resolve(lockcore.read_mode(MODES))
+    if mode == "coffee":
+        try:
+            paint_coffee(lockcore.image_path("coffee-break.png"))
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    os.execvp("swaylock", ["swaylock", "-f"])
+
+
+def main():
+    # Theme changes call this. A pinned Look → Lock choice stays put.
+    if len(sys.argv) > 1 and sys.argv[1] == "theme":
+        if lockcore.read_mode(MODES, "theme") == "theme":
+            apply("theme", True)
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "lock":
+        lock_screen()
+    return lockcore.run_cli("lock-rain", MODES, label_for, apply, preview)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,54 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for dev-python (scientific Python) 
+# ========================================================= #
+
+FROM localhost/base:latest
+
+RUN sudo dnf install -y \
+    python3.14 \
+    python3.14-devel \
+    \
+    # Build toolchain for scientific Python
+    gcc \
+    gcc-c++ \
+    gcc-gfortran \
+    make \
+    cmake \
+    \
+    # Scientific libraries (NumPy/SciPy/Pandas)
+    openblas-devel \
+    lapack-devel \
+    \
+    # Image/plotting dependencies (Pillow, Matplotlib)
+    libjpeg-turbo-devel \
+    libtiff-devel \
+    libpng-devel \
+    freetype-devel \
+    lcms2-devel \
+    libwebp-devel \
+    \
+    # Compression / data formats
+    bzip2-devel \
+    zlib-devel \
+    xz-devel \
+    \
+    # Python runtime dependencies
+    openssl-devel \
+    libffi-devel \
+    sqlite-devel \
+    readline-devel \
+    tk-devel \
+    \
+    # Developer tools
+    git \
+    gh \
+    curl \
+    wget \
+    unzip \
+    ripgrep \
+    bash-completion \
+    \
+    && sudo dnf clean all

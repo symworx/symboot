@@ -1,0 +1,31 @@
+# The picture follows the desktop theme unless Look → Lock pins one.
+# Match theme is the unset choice: Ristretto uses the coffee break, and
+# every other theme uses the Sway default picture. lock-rain rewrites
+# image= and the indicator colors. The lock screen reads this on the next lock.
+image=$HOME/.local/share/backgrounds/glyph-rain.png
+scaling=fill
+ignore-empty-password
+show-failed-attempts
+font=Adwaita Sans
+indicator-idle-visible
+indicator-radius=90
+indicator-thickness=10
+inside-color=1B1228e6
+inside-clear-color=1B1228e6
+inside-ver-color=1B1228e6
+inside-wrong-color=1B1228e6
+ring-color=3E8F5Cff
+ring-clear-color=B7F7C8ff
+ring-ver-color=73F59Aff
+ring-wrong-color=F0A8A4ff
+line-color=00000000
+line-clear-color=00000000
+line-ver-color=00000000
+line-wrong-color=00000000
+separator-color=00000000
+key-hl-color=73F59Aff
+bs-hl-color=F0A8A4ff
+text-color=E7FFEFff
+text-clear-color=E7FFEFff
+text-ver-color=B7F7C8ff
+text-wrong-color=F0A8A4ff

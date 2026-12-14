@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# GPU busy percent for the bar. AMD exposes this on the card device.
+set -euo pipefail
+
+shopt -s nullglob
+for node in /sys/class/drm/card*/device/gpu_busy_percent; do
+    if [[ -r "$node" ]]; then
+        printf 'GPU %s%%\n' "$(<"$node")"
+        exit 0
+    fi
+done
+printf 'GPU —\n'

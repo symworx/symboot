@@ -1,0 +1,86 @@
+# Day-to-day CI. See DEVELOPMENT.md.
+# Listens to worx and main until worx carries this tree.
+#
+# Nightly rustfmt. rustfmt.toml is not stable-clean.
+# This crate is one package. Job ids are fmt, rust-checks, and containers.
+# Don't set `name:` (rulesets match the id). The containers job checks
+# Containerfiles, shell scripts, and the image pins. Nothing is published.
+
+name: CI
+
+on:
+  push:
+    branches: [worx, main]
+  pull_request:
+    branches: [worx, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly Rust (rustfmt)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+
+      - name: Format check (nightly rustfmt)
+        run: cargo +nightly fmt --all -- --check
+
+  rust-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace -- --quiet
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Containerfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' file; do
+            found=1
+            if ! grep -Eq '^[[:space:]]*FROM[[:space:]]+' "$file"; then
+              echo "::error::${file} has no FROM instruction"
+              exit 1
+            fi
+          done < <(find containers -name Containerfile -print0)
+          if [[ "${found}" -ne 1 ]]; then
+            echo "::error::no Containerfiles under containers/"
+            exit 1
+          fi
+          while IFS= read -r -d '' script; do
+            bash -n "$script"
+          done < <(find containers scripts tools desktops -name '*.sh' -print0)
+          bash scripts/bump-version.sh

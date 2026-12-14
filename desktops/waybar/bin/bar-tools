@@ -1,0 +1,1194 @@
+#!/usr/bin/env bash
+# Text size, icon set, dot menu, coffee cup, Tailscale, power profile, screen recording, reminders, and stay-awake.
+# Text size is one number, in points. It moves the bar text, the bar icons,
+# the dot menu, Foot, dunst, mako, and GTK together. 9 is the default.
+# Icon pictures are drawn for 9 pt and scale with that number. A Foot font
+# that already has :size= wins when no size has been saved.
+# A recording uses wf-recorder. A reminder is a user systemd timer.
+# Stay awake holds logind idle and the desktop portal's idle inhibit.
+set -euo pipefail
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+runtime="${XDG_RUNTIME_DIR:-/tmp}/bar-tools"
+mkdir -p "$runtime"
+state_file="$config_home/desktop/text-size"
+chrome_file="$config_home/desktop/bar-chrome"
+icon_set_file="$config_home/desktop/icon-set"
+icon_sets_dir="$config_home/waybar/icon-sets"
+icon_dir="$config_home/waybar/icons"
+remind_dir="$runtime/reminders"
+remind_map="$runtime/remind.map"
+record_pid="$runtime/record.pid"
+record_path="$runtime/record.path"
+record_log="$runtime/record.log"
+awake_pid="$runtime/awake.pid"
+script="$(readlink -f "$0")"
+
+quiet=0
+
+# Emacs keeps its own theme. This tells a running server the desk changed.
+follow_desk_emacs() {
+    command -v emacsclient >/dev/null 2>&1 || return 0
+    emacsclient -e '(when (fboundp '\''my/follow-desk-theme) (my/follow-desk-theme))' \
+        >/dev/null 2>&1 || true
+}
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a "Menu" "$1" "${2:-}" >/dev/null 2>&1 || true
+}
+
+text_stops() {
+    printf '%s\n' 8 9 10 11 12 13 14
+}
+
+icon_set_names() {
+    printf '%s\n' minimalistic line
+}
+
+current_icon_set() {
+    local saved
+    if [[ -f "$icon_set_file" ]]; then
+        saved="$(<"$icon_set_file")"
+        case "$saved" in
+            minimalistic | line)
+                printf '%s\n' "$saved"
+                return 0
+                ;;
+        esac
+    fi
+    printf '%s\n' minimalistic
+}
+
+coffee_icon() {
+    # Class on uses the white cup. The stylesheet fades the off cup.
+    if awake_on; then
+        printf '%s\n' '{"text":" ","class":"on","tooltip":"Awake"}'
+    else
+        printf '%s\n' '{"text":" ","tooltip":"Stay awake"}'
+    fi
+}
+
+tailscale_icon() {
+    # Running lights the connected dots. Anything else stays the darker grid.
+    local json=""
+    if command -v tailscale >/dev/null 2>&1; then
+        json="$(timeout 2 tailscale status --peers=false --json 2>/dev/null || true)"
+    fi
+    if [[ "$json" == *'"BackendState": "Running"'* || "$json" == *'"BackendState":"Running"'* ]]; then
+        printf '%s\n' '{"text":" ","class":"on","tooltip":"Tailscale on"}'
+    else
+        printf '%s\n' '{"text":" ","tooltip":"Tailscale off"}'
+    fi
+}
+
+power_status() {
+    busctl --system get-property \
+        org.freedesktop.UPower.PowerProfiles \
+        /org/freedesktop/UPower/PowerProfiles \
+        org.freedesktop.UPower.PowerProfiles \
+        ActiveProfile | awk '{ gsub(/"/, "", $2); print $2 }'
+}
+
+power_set() {
+    case "$1" in
+        power-saver | balanced | performance) ;;
+        *)
+            echo "unknown profile: $1" >&2
+            return 1
+            ;;
+    esac
+    busctl --system set-property \
+        org.freedesktop.UPower.PowerProfiles \
+        /org/freedesktop/UPower/PowerProfiles \
+        org.freedesktop.UPower.PowerProfiles \
+        ActiveProfile s "$1"
+}
+
+reload_waybar() {
+    local pid
+    for pid in $(pgrep -x waybar || true); do
+        kill -USR2 "$pid" 2>/dev/null || true
+    done
+}
+
+apply_icon_set() {
+    local name="$1"
+    local src="$icon_sets_dir/$name"
+    local role
+    case "$name" in
+        minimalistic | line) ;;
+        *)
+            echo "unknown icon set: $name" >&2
+            return 1
+            ;;
+    esac
+    [[ -d "$src" ]] || {
+        echo "icon set $name is not installed" >&2
+        return 1
+    }
+    mkdir -p "$icon_dir" "$(dirname "$icon_set_file")"
+    for role in battery-critical battery-low battery-half battery-full battery-charge; do
+        [[ -f "$src/$role.svg" ]] || {
+            echo "missing $src/$role.svg" >&2
+            return 1
+        }
+        cp -f "$src/$role.svg" "$icon_dir/$role.svg"
+    done
+    printf '%s\n' "$name" >"$icon_set_file"
+    reload_waybar
+    printf '%s\n' "$name"
+}
+
+current_text_size() {
+    local saved font size
+    if [[ -f "$state_file" ]]; then
+        saved="$(<"$state_file")"
+        if [[ "$saved" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$saved"
+            return 0
+        fi
+    fi
+    if [[ -f "$config_home/foot/foot.ini" ]]; then
+        font="$(grep -E '^font=' "$config_home/foot/foot.ini" | head -1 || true)"
+        size="$(printf '%s\n' "$font" | sed -n 's/.*:size=\([0-9][0-9]*\).*/\1/p')"
+        if [[ "$size" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$size"
+            return 0
+        fi
+    fi
+    printf '%s\n' 9
+}
+
+rewrite_text_size() {
+    local pt="$1"
+    python3 - "$pt" "$config_home" <<'PY'
+import pathlib
+import re
+import sys
+
+pt = sys.argv[1]
+home = pathlib.Path(sys.argv[2])
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+# Pictures are drawn for 9 pt inside a 28px bar. The slot is 16px. The
+# vertical margin stays 4px until the picture would cross the 26px left
+# after the border. Above that the margin shrinks, down to 1px, and the
+# slot stops at whatever still fits. A smaller baseline, such as Tailscale,
+# keeps its ratio to that slot.
+SLOT_PX = 16.0
+CONTENT_PX = 26.0
+
+def format_px(value):
+    rounded = round(float(value) + 1e-9, 1)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}"
+
+def format_int(value):
+    return str(int(round(float(value))))
+
+def slot_and_margin(pt_value):
+    icon = SLOT_PX * pt_value / 9.0
+    margin = 4.0
+    if icon + 2 * margin > CONTENT_PX:
+        margin = max(1.0, (CONTENT_PX - icon) / 2.0)
+    if icon + 2 * margin > CONTENT_PX:
+        icon = CONTENT_PX - 2.0 * margin
+    return icon, margin
+
+def rewrite_icon_marks(raw, pt_value):
+    slot, margin = slot_and_margin(pt_value)
+    changed = []
+    for line in raw.splitlines(keepends=True):
+        baseline = None
+        marker = None
+        block = re.search(r"/\* icon-size ([0-9.]+) \*/", line)
+        if block:
+            baseline = float(block.group(1))
+            marker = "/* icon-size"
+        else:
+            slash = re.search(r"// icon-size ([0-9.]+)\s*$", line)
+            if slash:
+                baseline = float(slash.group(1))
+                marker = "// icon-size"
+        if marker:
+            value = baseline * pt_value / 9.0
+            if baseline <= SLOT_PX + 0.01:
+                value = min(value, slot * baseline / SLOT_PX)
+            head, mark, tail = line.partition(marker)
+            if re.search(r"[0-9.]+px", head):
+                head = re.sub(r"[0-9.]+px", format_px(value) + "px", head)
+            else:
+                head = re.sub(
+                    r"[0-9.]+(?=\s*,?\s*$)",
+                    format_int(value),
+                    head,
+                    count=1,
+                )
+            line = head + mark + tail
+        elif "/* icon-fit */" in line:
+            line = re.sub(
+                r"[0-9.]+px",
+                format_px(margin) + "px",
+                line,
+                count=1,
+            )
+        changed.append(line)
+    return "".join(changed)
+
+for style in (home / "waybar" / "style.css", home / "waybar" / "usage.css"):
+    if not style.is_file():
+        continue
+    raw = style.read_text()
+    new = re.sub(
+        r"font-size:\s*[0-9.]+pt;\s*/\* text-size \*/",
+        f"font-size: {pt}pt; /* text-size */",
+        raw,
+    )
+    new = rewrite_icon_marks(new, float(pt))
+    if new != raw:
+        write(style, new)
+
+bar_config = home / "waybar" / "config.jsonc"
+if bar_config.is_file():
+    raw = bar_config.read_text()
+    new = rewrite_icon_marks(raw, float(pt))
+    if new != raw:
+        write(bar_config, new)
+
+rasi = home / "rofi" / "purple.rasi"
+if rasi.is_file():
+    raw = rasi.read_text()
+    new = re.sub(
+        r'font:\s*"Adwaita Sans [0-9.]+";\s*/\* text-size \*/',
+        f'font: "Adwaita Sans {pt}"; /* text-size */',
+        raw,
+    )
+    if new != raw:
+        write(rasi, new)
+
+foot = home / "foot" / "foot.ini"
+if foot.is_file():
+    lines = []
+    for line in foot.read_text().splitlines(keepends=True):
+        if line.startswith("font="):
+            if ":size=" in line:
+                line = re.sub(r"(:size=)[0-9.]+", rf"\g<1>{pt}", line)
+            else:
+                nl = "\n" if line.endswith("\n") else ""
+                line = line.rstrip("\n") + f":size={pt}{nl}"
+        lines.append(line)
+    write(foot, "".join(lines))
+
+for path in (home / "dunst" / "dunstrc", home / "mako" / "config"):
+    if not path.is_file():
+        continue
+    raw = path.read_text()
+    if path.name == "dunstrc":
+        new = re.sub(r"(?m)^([ \t]*font\s*=\s*Adwaita Sans )[0-9.]+", rf"\g<1>{pt}", raw)
+    else:
+        new = re.sub(r"(?m)^(font=.*?)[0-9.]+\s*$", rf"\g<1>{pt}", raw)
+    if new != raw:
+        write(path, new)
+PY
+}
+
+gtk_factor() {
+    local pt="$1" name gtk_pt
+    command -v gsettings >/dev/null 2>&1 || return 0
+    name="$(gsettings get org.gnome.desktop.interface font-name 2>/dev/null || true)"
+    gtk_pt="${name%\'}"
+    gtk_pt="${gtk_pt##* }"
+    [[ "$gtk_pt" =~ ^[0-9]+(\.[0-9]+)?$ ]] || gtk_pt=11
+    awk -v d="$pt" -v f="$gtk_pt" 'BEGIN { if (f + 0 <= 0) f = 11; printf "%.4f", d / f }'
+}
+
+reload_clients() {
+    local pid
+    [[ "${BAR_TOOLS_NO_RELOAD:-}" == 1 ]] && return 0
+    if pid="$(pgrep -x waybar || true)"; [[ -n "$pid" ]]; then
+        kill -USR2 $pid 2>/dev/null || true
+    fi
+    if pgrep -x dunst >/dev/null 2>&1 && command -v dunstctl >/dev/null 2>&1; then
+        dunstctl reload >/dev/null 2>&1 || true
+    fi
+    if pgrep -x mako >/dev/null 2>&1 && command -v makoctl >/dev/null 2>&1; then
+        makoctl reload >/dev/null 2>&1 || true
+    fi
+}
+
+apply_text_size() {
+    local pt="$1" factor
+    if [[ ! "$pt" =~ ^[0-9]+$ ]] || ((pt < 8 || pt > 14)); then
+        echo "text size must be a whole number from 8 to 14" >&2
+        return 1
+    fi
+    mkdir -p "$(dirname "$state_file")"
+    printf '%s\n' "$pt" >"$state_file"
+    rewrite_text_size "$pt"
+    if factor="$(gtk_factor "$pt")" && [[ -n "$factor" ]]; then
+        gsettings set org.gnome.desktop.interface text-scaling-factor "$factor" >/dev/null 2>&1 || true
+    fi
+    reload_clients
+    if [[ "$quiet" -eq 0 ]] && pgrep -x foot >/dev/null 2>&1; then
+        notify "Text size" "Restart Foot to use ${pt} pt"
+    fi
+}
+
+alive() {
+    local pid
+    [[ -f "$1" ]] || return 1
+    pid="$(<"$1")"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+
+focused_geo() {
+    if [[ -n "${SWAYSOCK:-}" ]] && command -v swaymsg >/dev/null 2>&1; then
+        swaymsg -t get_outputs | python3 -c '
+import json, sys
+for out in json.load(sys.stdin):
+    if out.get("focused"):
+        rect = out["rect"]
+        print(f"{rect[\"x\"]},{rect[\"y\"]} {rect[\"width\"]}x{rect[\"height\"]}")
+        break
+'
+        return 0
+    fi
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+        hyprctl monitors -j | python3 -c '
+import json, sys
+for mon in json.load(sys.stdin):
+    if mon.get("focused"):
+        print(f"{mon[\"x\"]},{mon[\"y\"]} {mon[\"width\"]}x{mon[\"height\"]}")
+        break
+'
+    fi
+}
+
+start_record() {
+    local geo="${1:-}" dir file
+    if alive "$record_pid"; then
+        echo "already recording" >&2
+        return 1
+    fi
+    if ! command -v wf-recorder >/dev/null 2>&1; then
+        echo "wf-recorder is not installed" >&2
+        return 1
+    fi
+    dir="$(xdg-user-dir VIDEOS 2>/dev/null || true)"
+    [[ -n "$dir" ]] || dir="${HOME}/Videos"
+    mkdir -p "$dir"
+    file="${dir}/recording-$(date +%Y%m%d-%H%M%S).mp4"
+    if [[ -n "$geo" ]]; then
+        nohup wf-recorder -g "$geo" -f "$file" >"$record_log" 2>&1 &
+    else
+        nohup wf-recorder -f "$file" >"$record_log" 2>&1 &
+    fi
+    printf '%s\n' "$!" >"$record_pid"
+    printf '%s\n' "$file" >"$record_path"
+    disown 2>/dev/null || true
+    sleep 0.4
+    if ! alive "$record_pid"; then
+        rm -f "$record_pid"
+        echo "recording did not start" >&2
+        [[ -f "$record_log" ]] && tail -n 1 "$record_log" >&2 || true
+        return 1
+    fi
+    printf '%s\n' "$file"
+}
+
+stop_record() {
+    local pid path=""
+    if ! alive "$record_pid"; then
+        rm -f "$record_pid"
+        echo "not recording" >&2
+        return 1
+    fi
+    pid="$(<"$record_pid")"
+    [[ -f "$record_path" ]] && path="$(<"$record_path")"
+    kill -INT "$pid" 2>/dev/null || true
+    local _
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -TERM "$pid" 2>/dev/null || true
+    rm -f "$record_pid"
+    printf '%s\n' "$path"
+}
+
+remind_units() {
+    mkdir -p "$remind_dir"
+    python3 - "$remind_dir" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import time
+
+remind_dir = sys.argv[1]
+try:
+    raw = subprocess.check_output(
+        [
+            "systemctl",
+            "--user",
+            "list-timers",
+            "--all",
+            "--output=json",
+            "sway-reminder-*.timer",
+        ],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
+    items = json.loads(raw or "[]")
+except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+    items = []
+
+now = int(time.time())
+for item in items:
+    unit = str(item.get("unit") or "")
+    if not unit.endswith(".timer"):
+        continue
+    base = unit[: -len(".timer")]
+    try:
+        message = open(os.path.join(remind_dir, base + ".message"), encoding="utf-8").read().strip()
+    except OSError:
+        message = "Reminder"
+    try:
+        due = int(open(os.path.join(remind_dir, base + ".due"), encoding="utf-8").read().strip())
+    except (OSError, ValueError):
+        nxt = int(item.get("next") or 0)
+        due = nxt // 1000000 if nxt > 10**12 else nxt
+    left = max(0, due - now)
+    when = f"{left}s" if left < 60 else f"{(left + 59) // 60} min"
+    clock = time.strftime("%H:%M", time.localtime(due)) if due else ""
+    label = f"{when} · {message}"
+    if clock:
+        label = f"{label} · {clock}"
+    print(f"{base}\t{label}")
+PY
+}
+
+remind_add() {
+    local minutes="$1"
+    shift
+    local message="$*" unit due
+    if [[ ! "$minutes" =~ ^[0-9]+$ ]] || ((minutes < 1 || minutes > 1440)); then
+        echo "minutes must be from 1 to 1440" >&2
+        return 1
+    fi
+    message="${message//$'\t'/ }"
+    message="${message//$'\n'/ }"
+    message="${message:0:200}"
+    [[ -n "$message" ]] || message="Reminder"
+    unit="sway-reminder-$(date +%s)-${RANDOM}"
+    due="$(date -d "+${minutes} minutes" +%s)"
+    mkdir -p "$remind_dir"
+    printf '%s' "$message" >"$remind_dir/$unit.message"
+    printf '%s\n' "$due" >"$remind_dir/$unit.due"
+    if ! systemd-run --user --quiet --collect \
+        --on-active="${minutes}min" \
+        --unit="$unit" \
+        --timer-property=AccuracySec=1s \
+        "$script" remind fire "$unit"; then
+        rm -f "$remind_dir/$unit.message" "$remind_dir/$unit.due"
+        echo "could not set the reminder" >&2
+        return 1
+    fi
+    date -d "@$due" +%H:%M
+}
+
+remind_fire() {
+    local unit="$1" message="Reminder"
+    [[ -f "$remind_dir/$unit.message" ]] && message="$(<"$remind_dir/$unit.message")"
+    notify "Reminder" "$message"
+    rm -f "$remind_dir/$unit.message" "$remind_dir/$unit.due"
+}
+
+stop_reminder() {
+    local base="$1"
+    systemctl --user stop "$base.timer" "$base.service" >/dev/null 2>&1 || true
+    rm -f "$remind_dir/$base.message" "$remind_dir/$base.due"
+}
+
+remind_clear() {
+    local base label
+    while IFS=$'\t' read -r base label; do
+        [[ -n "$base" ]] || continue
+        stop_reminder "$base"
+    done < <(remind_units)
+    rm -f "$remind_dir"/sway-reminder-*.message "$remind_dir"/sway-reminder-*.due
+}
+
+remind_rows() {
+    local base label
+    : >"$remind_map"
+    printf '%s\n' "New reminder"
+    printf '%s\n' "Clear all"
+    while IFS=$'\t' read -r base label; do
+        [[ -n "$base" ]] || continue
+        printf '%s\t%s\n' "$label" "$base" >>"$remind_map"
+        printf '%s\n' "$label"
+    done < <(remind_units)
+}
+
+remind_cancel() {
+    local want="$1" label base
+    [[ -f "$remind_map" ]] || return 0
+    while IFS=$'\t' read -r label base; do
+        if [[ "$label" == "$want" ]]; then
+            stop_reminder "$base"
+            return 0
+        fi
+    done <"$remind_map"
+}
+
+awake_hold() {
+    exec systemd-inhibit --what=idle --who="Stay awake" --why="Dot menu" --mode=block \
+        python3 -c '
+import time
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    portal = Gio.DBusProxy.new_sync(
+        bus, Gio.DBusProxyFlags.NONE, None,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Inhibit", None)
+    portal.call_sync(
+        "Inhibit",
+        GLib.Variant("(sua{sv})", ("", 8, {"reason": GLib.Variant("s", "Stay awake")})),
+        Gio.DBusCallFlags.NONE, 5000, None)
+    try:
+        saver = Gio.DBusProxy.new_sync(
+            bus, Gio.DBusProxyFlags.NONE, None,
+            "org.freedesktop.ScreenSaver",
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver", None)
+        saver.call_sync(
+            "Inhibit",
+            GLib.Variant("(ss)", ("Stay awake", "Stay awake")),
+            Gio.DBusCallFlags.NONE, 2000, None)
+    except Exception:
+        pass
+    GLib.MainLoop().run()
+except Exception:
+    while True:
+        time.sleep(3600)
+'
+}
+
+awake_on() {
+    alive "$awake_pid"
+}
+
+start_awake() {
+    awake_on && return 0
+    nohup "$script" awake hold >/dev/null 2>&1 &
+    printf '%s\n' "$!" >"$awake_pid"
+    disown 2>/dev/null || true
+}
+
+stop_awake() {
+    local pid
+    if [[ -f "$awake_pid" ]]; then
+        pid="$(<"$awake_pid")"
+        if [[ "$pid" =~ ^[0-9]+$ ]]; then
+            pkill -TERM -P "$pid" 2>/dev/null || true
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$awake_pid"
+}
+
+# The bar follows the desktop theme, not the Foot palette.
+# Ristretto keeps the dark brown bar and the cream menus.
+# Mandelbrot keeps a dark blue bar and a light blue menu.
+# Midnight is a dark grey bar on a darker field, with a light grey menu.
+chrome_name() {
+    case "$1" in
+        ristretto | theme-ristretto) printf '%s\n' ristretto ;;
+        mandelbrot) printf '%s\n' mandelbrot ;;
+        midnight) printf '%s\n' midnight ;;
+        *)
+            echo "unknown bar chrome: $1" >&2
+            return 1
+            ;;
+    esac
+}
+
+# Saved chrome when it is one of the three. Otherwise the wallpaper id.
+desktop_id() {
+    local id=""
+    if [[ -f "$chrome_file" ]]; then
+        id="$(<"$chrome_file")"
+    fi
+    case "$id" in
+        ristretto | mandelbrot | midnight)
+            printf '%s\n' "$id"
+            return 0
+            ;;
+    esac
+    if [[ -x "${HOME}/.local/bin/desktop-background" ]]; then
+        id="$("${HOME}/.local/bin/desktop-background" current 2>/dev/null || true)"
+    fi
+    case "$id" in
+        ristretto | mandelbrot | midnight)
+            printf '%s\n' "$id"
+            return 0
+            ;;
+    esac
+    printf '%s\n' mandelbrot
+}
+
+apply_chrome() {
+    local name="$1" icons_only=0
+    name="$(chrome_name "$name")"
+    if [[ "${BAR_TOOLS_ICONS_ONLY:-}" == 1 ]]; then
+        icons_only=1
+    fi
+    python3 - "$name" "$config_home" "${HOME}/.local/bin" "$icons_only" <<'PY'
+import pathlib
+import re
+import sys
+
+name = sys.argv[1]
+home = pathlib.Path(sys.argv[2])
+bins = pathlib.Path(sys.argv[3])
+icons_only = sys.argv[4] == "1"
+
+def palette(bar, menu, note, osd):
+    """bar, menu, note, and osd are tuples of the role colors."""
+    chrome = (
+        "chrome-bg",
+        "chrome-fg",
+        "chrome-line",
+        "chrome-muted",
+        "chrome-faint",
+        "chrome-accent",
+        "chrome-accent-fg",
+        "chrome-accent-hover",
+        "chrome-accent-soft",
+    )
+    menus = (
+        "menu-bg",
+        "menu-fg",
+        "menu-muted",
+        "menu-selected",
+        "menu-selected-fg",
+        "menu-line",
+        "menu-faint",
+    )
+    notes = ("note-bg", "note-fg", "note-frame", "note-highlight", "note-urgent")
+    osds = ("osd-bg", "osd-fg", "osd-frame", "osd-track", "osd-highlight", "osd-urgent")
+    out = {}
+    out.update(zip(chrome, bar))
+    out.update(zip(menus, menu))
+    out.update(zip(notes, note))
+    out.update(zip(osds, osd))
+    return out
+
+# The bar keeps the desktop color. A menu is an opaque paper in the
+# opposite lightness, so it stays visible on a full-screen terminal.
+# Midnight's bar is the dark grey. Its field is darker than that grey.
+colors = {
+    "ristretto": palette(
+        (
+            "rgba(78, 52, 38, 0.94)",
+            "#e6d9db",
+            "rgba(166, 116, 82, 0.5)",
+            "#c4b4a8",
+            "rgba(196, 180, 168, 0.45)",
+            "rgba(243, 141, 112, 0.35)",
+            "#f38d70",
+            "rgba(243, 141, 112, 0.45)",
+            "rgba(243, 141, 112, 0.28)",
+        ),
+        (
+            "rgba(230, 217, 219, 100%)",
+            "rgba(44, 37, 37, 100%)",
+            "rgba(120, 77, 66, 100%)",
+            "rgba(243, 141, 112, 100%)",
+            "rgba(44, 37, 37, 100%)",
+            "rgba(196, 137, 85, 100%)",
+            "rgba(44, 37, 37, 32%)",
+        ),
+        ("#E6D9DBF0", "#2C2525", "#C48955", "#F38D70", "#FD6883"),
+        (
+            "rgba(230, 217, 219, 0.98)",
+            "#2c2525",
+            "rgba(196, 137, 85, 0.8)",
+            "rgba(196, 137, 85, 0.35)",
+            "#f38d70",
+            "#fd6883",
+        ),
+    ),
+    "mandelbrot": palette(
+        (
+            "rgba(10, 14, 28, 0.94)",
+            "#e4ecfa",
+            "rgba(90, 120, 180, 0.5)",
+            "#9aabc4",
+            "rgba(154, 171, 196, 0.45)",
+            "rgba(76, 116, 214, 0.40)",
+            "#d6e4fa",
+            "rgba(76, 116, 214, 0.55)",
+            "rgba(76, 116, 214, 0.28)",
+        ),
+        (
+            "rgba(232, 238, 248, 100%)",
+            "rgba(12, 18, 36, 100%)",
+            "rgba(70, 88, 120, 100%)",
+            "rgba(36, 78, 168, 100%)",
+            "rgba(244, 247, 252, 100%)",
+            "rgba(36, 78, 168, 100%)",
+            "rgba(12, 18, 36, 32%)",
+        ),
+        ("#E8EEF8F0", "#0C1224", "#4C74D6", "#7AA2F7", "#E07080"),
+        (
+            "rgba(232, 238, 248, 0.98)",
+            "#0c1224",
+            "rgba(76, 116, 214, 0.8)",
+            "rgba(76, 116, 214, 0.35)",
+            "#4c74d6",
+            "#e07080",
+        ),
+    ),
+    "midnight": palette(
+        (
+            "rgba(48, 48, 52, 0.94)",
+            "#ececf0",
+            "rgba(150, 150, 156, 0.5)",
+            "#b4b4ba",
+            "rgba(180, 180, 186, 0.40)",
+            "rgba(196, 196, 202, 0.35)",
+            "#f4f4f6",
+            "rgba(210, 210, 214, 0.50)",
+            "rgba(196, 196, 202, 0.22)",
+        ),
+        (
+            "rgba(236, 236, 238, 100%)",
+            "rgba(28, 28, 32, 100%)",
+            "rgba(90, 90, 96, 100%)",
+            "rgba(48, 48, 52, 100%)",
+            "rgba(244, 244, 246, 100%)",
+            "rgba(140, 140, 146, 100%)",
+            "rgba(28, 28, 32, 32%)",
+        ),
+        ("#E8E8ECF0", "#1C1C20", "#8A8A92", "#B4B4BA", "#C45A6A"),
+        (
+            "rgba(236, 236, 238, 0.98)",
+            "#1c1c20",
+            "rgba(138, 138, 146, 0.8)",
+            "rgba(138, 138, 146, 0.35)",
+            "#b4b4ba",
+            "#c45a6a",
+        ),
+    ),
+}[name]
+
+def channel(value):
+    value = value / 255
+    if value <= 0.04045:
+        return value / 12.92
+    return ((value + 0.055) / 1.055) ** 2.4
+
+def luminance(rgb):
+    red, green, blue = (channel(part) for part in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+def contrast(left, right):
+    lighter = max(luminance(left), luminance(right))
+    darker = min(luminance(left), luminance(right))
+    return (lighter + 0.05) / (darker + 0.05)
+
+def parse_rgb(value):
+    found = re.search(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", value)
+    if found:
+        return tuple(int(part) for part in found.groups())
+    found = re.fullmatch(r"#([0-9A-Fa-f]{6})", value.strip())
+    if found:
+        text = found.group(1)
+        return tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
+    raise SystemExit(f"cannot read color {value}")
+
+def hex_rgb(rgb):
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+# Bar pictures use the bar text color. Every menu icon uses one flat color:
+# whichever of the menu text and the bar text contrasts more with the menu.
+# On a dark menu that is the lighter color. On a light menu it is the darker
+# text color, so the icons stay readable.
+def menu_icon_color():
+    background = parse_rgb(colors["menu-bg"])
+    choices = [parse_rgb(colors["menu-fg"]), parse_rgb(colors["chrome-fg"])]
+    chosen = max(choices, key=lambda rgb: contrast(rgb, background))
+    return hex_rgb(chosen)
+
+colors["icon-fg"] = colors["chrome-fg"]
+colors["menu-icon"] = menu_icon_color()
+mark = re.compile(
+    r"/\*\s*((?:chrome|menu|note|osd)-[\w-]+)\s*\*/|#\s*((?:chrome|menu|note|osd)-[\w-]+)\b"
+)
+color = re.compile(r"rgba?\([^)]*\)|#[0-9A-Fa-f]{8}|#[0-9A-Fa-f]{6}")
+
+def role_from(line):
+    found = mark.search(line)
+    if not found:
+        return None
+    return found.group(1) or found.group(2)
+
+def rewrite(path):
+    if not path.is_file():
+        return
+    pending = None
+    lines = []
+    changed = False
+    for line in path.read_text().splitlines(keepends=True):
+        role = role_from(line)
+        has_color = color.search(line) is not None
+        if role and has_color:
+            use = role
+            pending = None
+        elif role:
+            if role not in colors:
+                raise SystemExit(f"unknown chrome mark {role} in {path}")
+            pending = role
+            use = None
+        elif pending and has_color:
+            use = pending
+            pending = None
+        else:
+            if pending and line.strip() and not line.strip().startswith("#"):
+                pending = None
+            use = None
+        if use:
+            if use not in colors:
+                raise SystemExit(f"unknown chrome mark {use} in {path}")
+            new, count = color.subn(colors[use], line, count=1)
+            if count != 1:
+                raise SystemExit(f"no color for {use} in {path}")
+            changed = changed or new != line
+            line = new
+        lines.append(line)
+    if pending:
+        raise SystemExit(f"mark {pending} had no color in {path}")
+    if changed:
+        path.write_text("".join(lines))
+
+# <!-- icon-fg --> or <!-- menu-icon --> marks a monochrome drawing.
+# Every stroke and fill in that file is the one shade for this theme.
+icon_mark = re.compile(r"<!--\s*(icon-fg|menu-icon)\s*-->")
+paint = re.compile(
+    r"((?:stroke|fill)(?:\s*[:=]\s*[\"']|\s*:\s*))#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])",
+    re.IGNORECASE,
+)
+
+def rewrite_icons(root, only=None):
+    if not root.is_dir():
+        return
+    for path in sorted(root.rglob("*.svg")):
+        # icons/menu is painted from the system symbolic icons below.
+        if path.parent.name == "menu":
+            continue
+        text = path.read_text()
+        roles = set(icon_mark.findall(text))
+        if not roles:
+            continue
+        if len(roles) != 1:
+            raise SystemExit(f"mixed icon marks in {path}")
+        role = roles.pop()
+        if only is not None and role not in only:
+            continue
+        if role not in colors:
+            raise SystemExit(f"unknown icon mark {role} in {path}")
+        shade = colors[role]
+        new, count = paint.subn(lambda match: match.group(1) + shade, text)
+        if count < 1:
+            raise SystemExit(f"no icon color in {path}")
+        if new != text:
+            path.write_text(new)
+
+# The dot menu's row icons. Copied from the installed symbolic theme and
+# painted with menu-icon, so a dark Adwaita glyph matches the menu drawings.
+menu_names = [
+    "view-app-grid-symbolic",
+    "utilities-terminal-symbolic",
+    "accessories-text-editor-symbolic",
+    "web-browser-symbolic",
+    "system-file-manager-symbolic",
+    "preferences-desktop-appearance-symbolic",
+    "video-display-symbolic",
+    "preferences-desktop-font-symbolic",
+    "battery-level-100-symbolic",
+    "media-record-symbolic",
+    "media-playback-stop-symbolic",
+    "user-trash-symbolic",
+    "system-log-out-symbolic",
+    "input-keyboard-symbolic",
+    "system-lock-screen-symbolic",
+    "system-shutdown-symbolic",
+    "audio-volume-high-symbolic",
+    "display-brightness-symbolic",
+    "keyboard-brightness-symbolic",
+    "camera-photo-symbolic",
+    "object-select-symbolic",
+]
+hex_paint = re.compile(r"#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Fa-f])")
+
+def symbolic_source(icon_name):
+    roots = [pathlib.Path("/usr/share/icons"), pathlib.Path.home() / ".local/share/icons"]
+    found = []
+    for root in roots:
+        if root.is_dir():
+            found.extend(root.glob(f"**/symbolic/**/{icon_name}.svg"))
+    if not found:
+        return None
+    found.sort(key=lambda path: (0 if "Adwaita" in path.parts else 1, len(path.parts), str(path)))
+    return found[0]
+
+def paint_menu_icons():
+    shade = colors["menu-icon"]
+    dest = home / "waybar" / "icons" / "menu"
+    dest.mkdir(parents=True, exist_ok=True)
+    for icon_name in menu_names:
+        source = symbolic_source(icon_name)
+        if source is None:
+            print(f"menu icon not found: {icon_name}", file=sys.stderr)
+            continue
+        text = hex_paint.sub(shade, source.read_text())
+        out = dest / f"{icon_name}.svg"
+        if not out.is_file() or out.read_text() != text:
+            out.write_text(text)
+
+if icons_only:
+    paint_menu_icons()
+    rewrite_icons(home / "waybar" / "icons", only={"menu-icon"})
+else:
+    for path in (
+        home / "waybar" / "style.css",
+        home / "waybar" / "usage.css",
+        home / "rofi" / "purple.rasi",
+        home / "dunst" / "dunstrc",
+        home / "mako" / "config",
+        bins / "volume-osd",
+        bins / "brightness-osd",
+    ):
+        rewrite(path)
+    rewrite_icons(home / "waybar" / "icons")
+    rewrite_icons(home / "waybar" / "icon-sets")
+    paint_menu_icons()
+PY
+    if [[ "$icons_only" == 1 ]]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$chrome_file")"
+    printf '%s\n' "$name" >"$chrome_file"
+    follow_desk_emacs
+    # Match theme follows this id. A pinned Look → Lock choice stays put.
+    lock_rain="${HOME}/.local/bin/lock-rain"
+    if [[ -x "$lock_rain" ]]; then
+        "$lock_rain" theme >/dev/null 2>&1 || true
+    fi
+    [[ "${BAR_TOOLS_NO_RELOAD:-}" == 1 ]] || reload_clients
+    printf '%s\n' "$name"
+}
+
+# The four dots are the menu button. The tooltip names the current theme.
+menu_icon() {
+    local id label=""
+    id="$(desktop_id)"
+    case "$id" in
+        ristretto) label="Ristretto" ;;
+        mandelbrot) label="Mandelbrot" ;;
+        midnight) label="Midnight" ;;
+    esac
+    if [[ -n "$label" ]]; then
+        printf '{"text":" ","tooltip":"Dot menu — %s"}\n' "$label"
+    else
+        printf '{"text":" ","tooltip":"Dot menu"}\n'
+    fi
+}
+
+case "${1:-}" in
+    menu-icon | theme-icon)
+        menu_icon
+        ;;
+    menu-icons)
+        BAR_TOOLS_ICONS_ONLY=1 apply_chrome "$(desktop_id)"
+        ;;
+    agents-icon)
+        if [[ -n "${SWAYSOCK:-}" ]]; then
+            # The picture is icons/robot.svg. This mark only keeps the module visible.
+            printf '%s\n' '{"text":"x","tooltip":"Agents","class":"agents"}'
+        else
+            printf '%s\n' '{"text":"","class":"idle"}'
+        fi
+        ;;
+    chrome)
+        shift
+        case "${1:-}" in
+            "")
+                desktop_id
+                ;;
+            apply)
+                apply_chrome "${2:?chrome name or theme id}"
+                ;;
+            *)
+                apply_chrome "$1"
+                ;;
+        esac
+        ;;
+    text-size)
+        shift
+        if [[ "${1:-}" == --quiet ]]; then
+            quiet=1
+            shift
+        fi
+        case "${1:-}" in
+            "") current_text_size ;;
+            stops) text_stops ;;
+            apply)
+                [[ "${2:-}" == --quiet ]] && quiet=1
+                apply_text_size "$(current_text_size)"
+                ;;
+            *)
+                [[ "${2:-}" == --quiet ]] && quiet=1
+                apply_text_size "$1"
+                ;;
+        esac
+        ;;
+    icon-set)
+        shift
+        case "${1:-}" in
+            "" | current) current_icon_set ;;
+            names) icon_set_names ;;
+            apply) apply_icon_set "$(current_icon_set)" ;;
+            *) apply_icon_set "$1" ;;
+        esac
+        ;;
+    record)
+        case "${2:-}" in
+            status)
+                if alive "$record_pid"; then
+                    printf '%s\n' recording
+                else
+                    rm -f "$record_pid"
+                    printf '%s\n' idle
+                fi
+                ;;
+            region)
+                command -v slurp >/dev/null 2>&1 || {
+                    echo "slurp is not installed" >&2
+                    exit 1
+                }
+                command -v wf-recorder >/dev/null 2>&1 || {
+                    echo "wf-recorder is not installed" >&2
+                    exit 1
+                }
+                geo="$(slurp)" || exit 0
+                [[ -n "$geo" ]] || exit 0
+                start_record "$geo"
+                ;;
+            fullscreen | full)
+                start_record "$(focused_geo || true)"
+                ;;
+            stop)
+                stop_record
+                ;;
+            *)
+                echo "usage: bar-tools record status|region|fullscreen|stop" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    remind)
+        case "${2:-}" in
+            status)
+                remind_units | wc -l | awk '{ print $1 }'
+                ;;
+            rows)
+                remind_rows
+                ;;
+            add)
+                shift 2
+                minutes="${1:-}"
+                shift || true
+                remind_add "$minutes" "$*"
+                ;;
+            cancel)
+                remind_cancel "${3:-}"
+                ;;
+            clear)
+                remind_clear
+                ;;
+            fire)
+                remind_fire "${3:-}"
+                ;;
+            *)
+                echo "usage: bar-tools remind status|rows|add|cancel|clear|fire" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    coffee-icon)
+        coffee_icon
+        ;;
+    tailscale-icon)
+        tailscale_icon
+        ;;
+    power)
+        case "${2:-}" in
+            status | "")
+                power_status
+                ;;
+            set)
+                power_set "${3:-}"
+                power_status
+                ;;
+            *)
+                echo "usage: bar-tools power status|set power-saver|balanced|performance" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    awake)
+        case "${2:-}" in
+            status)
+                if awake_on; then
+                    printf '%s\n' on
+                else
+                    rm -f "$awake_pid"
+                    printf '%s\n' off
+                fi
+                ;;
+            toggle)
+                if awake_on; then
+                    stop_awake
+                    printf '%s\n' off
+                else
+                    start_awake
+                    printf '%s\n' on
+                fi
+                ;;
+            hold)
+                awake_hold
+                ;;
+            *)
+                echo "usage: bar-tools awake status|toggle" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        echo "usage: bar-tools text-size|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|awake|agents-icon" >&2
+        exit 1
+        ;;
+esac

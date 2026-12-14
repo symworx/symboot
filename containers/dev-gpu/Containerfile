@@ -1,0 +1,19 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Toolbox image for dev-gpu (silverblue)
+#
+# Layers the C/C++ build tools on dev-accel. HIP, CUDA,
+# and the /opt/rocm links live in that base image.
+# Build dev-accel first.
+# ========================================================= #
+
+FROM localhost/dev-accel:latest
+
+RUN sudo dnf install -y --setopt=install_weak_deps=False \
+        cmake \
+        ninja-build \
+        git \
+        python3-pip \
+    && sudo dnf clean all

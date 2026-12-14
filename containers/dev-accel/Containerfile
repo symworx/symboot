@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# dev-accel: shared HIP and CUDA userspace               
+#                                                        
+# Not a toolbox. dev-gpu and dev-rust source FROM this image
+# so the ROCm and CUDA layers are stored once.           
+#                                                        
+# Userspace only. The host kernel provides amdgpu and,   
+# on NVIDIA machines, the NVIDIA module.                 
+# ========================================================= #
+
+FROM localhost/base:latest
+
+ENV ROCM_PATH=/usr \
+    HIP_PATH=/usr \
+    HIP_PLATFORM=amd \
+    CUDA_HOME=/usr/local/cuda \
+    CUDA_PATH=/usr/local/cuda \
+    PATH="/usr/local/cuda/bin:${PATH}" \
+    LD_LIBRARY_PATH="/usr/local/cuda/lib64"
+
+COPY gpu-stack.sh /tmp/gpu-stack.sh
+RUN bash /tmp/gpu-stack.sh && rm -f /tmp/gpu-stack.sh

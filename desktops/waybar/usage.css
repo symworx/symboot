@@ -1,0 +1,32 @@
+* {
+  font-family: Adwaita Sans, sans-serif;
+  font-size: 9pt; /* text-size */
+  min-height: 0;
+}
+
+window#waybar {
+  background: transparent;
+}
+
+#custom-cores,
+#memory,
+#custom-gpu {
+  background: rgba(78, 52, 38, 0.94); /* chrome-bg */
+  color: #e6d9db; /* chrome-fg */
+  margin: 0;
+  padding: 1px 8px;
+  border-top: 1px solid rgba(166, 116, 82, 0.5); /* chrome-line */
+  border-bottom: 1px solid rgba(166, 116, 82, 0.5); /* chrome-line */
+}
+
+#custom-cores {
+  border-left: 1px solid rgba(166, 116, 82, 0.5); /* chrome-line */
+  border-radius: 6px 0 0 6px;
+  padding-left: 10px;
+}
+
+#custom-gpu {
+  border-right: 1px solid rgba(166, 116, 82, 0.5); /* chrome-line */
+  border-radius: 0 6px 6px 0;
+  padding-right: 10px;
+}

@@ -1,0 +1,44 @@
+
+# BEGIN symkit agent trees (do not commit)
+# Installed by symkit — local agent config and editor swap/backup files
+.agents/
+.grok/
+.claude/
+.codex/
+.symkit/
+*~
+.*.swp
+.*.swo
+*.un~
+\#*\#
+.#*
+# END symkit agent trees
+
+# Local secrets. Cargo.lock stays tracked; this crate is a binary.
+.env
+.env.*
+!.env.example
+/target
+**/*.rs.bk
+
+# Bytecode from the Python desktop helpers.
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Local environments and tool caches.
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Editor and OS leftovers.
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+*.bak
+*.orig
+*.rej

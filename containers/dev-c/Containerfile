@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for C programming development 
+# ========================================================= #
+
+FROM localhost/base:latest
+
+RUN sudo dnf install -y \
+    make \
+    automake \
+    cmake \
+    libtool \
+    gcc \
+    gcc-c++ \
+    clang \
+    clang-tools-extra \
+    python3.14 \
+    bash-completion \
+    && sudo dnf clean all \
+    && sudo python3.14 -m venv /opt/platformio \
+    && sudo /opt/platformio/bin/pip install --no-cache-dir 'platformio==6.2.0' \
+    && sudo ln -sfn /opt/platformio/bin/platformio /usr/local/bin/platformio \
+    && sudo ln -sfn /opt/platformio/bin/pio /usr/local/bin/pio

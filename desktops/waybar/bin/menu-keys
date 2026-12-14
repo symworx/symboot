@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# While a menu is open, Super+h/j/k/l belong to that menu.
+# Sway uses them to move focus. Hyprland uses Super+K for the key list.
+# This steps aside for the menu, then puts that binding back.
+set -euo pipefail
+
+suspend_sway() {
+    swaymsg -- unbindsym '$mod+h' >/dev/null || true
+    swaymsg -- unbindsym '$mod+j' >/dev/null || true
+    swaymsg -- unbindsym '$mod+k' >/dev/null || true
+    swaymsg -- unbindsym '$mod+l' >/dev/null || true
+}
+
+restore_sway() {
+    swaymsg -- bindsym '$mod+h' focus left >/dev/null || true
+    swaymsg -- bindsym '$mod+j' focus down >/dev/null || true
+    swaymsg -- bindsym '$mod+k' focus up >/dev/null || true
+    swaymsg -- bindsym '$mod+l' focus right >/dev/null || true
+}
+
+suspend_hypr() {
+    # Super+K opens the key list. The menu uses it to move up a row.
+    # H, J, and L are free, so the menu can take them without a restore.
+    hyprctl keyword unbind "SUPER, K" >/dev/null || true
+}
+
+restore_hypr() {
+    hyprctl keyword bind "SUPER, K, exec, ${HOME}/.local/bin/hypr-keys" >/dev/null || true
+}
+
+if [[ -n "${SWAYSOCK:-}" ]] && command -v swaymsg >/dev/null 2>&1; then
+    case "${1:-}" in
+        suspend) suspend_sway ;;
+        restore) restore_sway ;;
+        *)
+            echo "usage: menu-keys suspend|restore" >&2
+            exit 2
+            ;;
+    esac
+elif [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+    case "${1:-}" in
+        suspend) suspend_hypr ;;
+        restore) restore_hypr ;;
+        *)
+            echo "usage: menu-keys suspend|restore" >&2
+            exit 2
+            ;;
+    esac
+fi

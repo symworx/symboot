@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# Open a URL or file through the host desktop portal.
+# A toolbox has the session bus and no browser of its own.
+set -eu
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "usage: xdg-open URL-or-path" >&2
+    exit 1
+fi
+
+target=$1
+case $target in
+    *://*)
+        ;;
+    *)
+        if [ -e "$target" ]; then
+            exec gdbus call --session \
+                --dest org.freedesktop.portal.Desktop \
+                --object-path /org/freedesktop/portal/desktop \
+                --method org.freedesktop.portal.OpenURI.OpenFile \
+                --timeout 5 \
+                "" "3" {} 3<"$target" >/dev/null
+        fi
+        ;;
+esac
+
+exec gdbus call --session \
+    --dest org.freedesktop.portal.Desktop \
+    --object-path /org/freedesktop/portal/desktop \
+    --method org.freedesktop.portal.OpenURI.OpenURI \
+    --timeout 5 \
+    "" "$target" {} >/dev/null

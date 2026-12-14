@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The four dots are the menu. This name remains so an older bar button
+# or key still opens it.
+if [[ "$0" == */* ]]; then
+    exec "${0%/*}/waybar-launch" "$@"
+fi
+exec waybar-launch "$@"

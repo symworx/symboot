@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# infer-rocm
+#
+# Discrete AMD GPU. Wraps the pinned Ollama ROCm image and adds
+# the device mounts and SELinux label. Fedora Server builds this.
+# An iGPU that the ROCm build skips belongs in infer-vulkan.
+# Build base first.
+# ========================================================= #
+
+FROM localhost/base:latest
+
+# Same release as infer-vulkan. The ROCm image is the -rocm tag.
+# Leave this number put; :rocm and :latest move on their own.
+ARG OLLAMA_ROCM_VERSION=0.40.18
+ENV OLLAMA_ROCM_IMAGE=docker.io/ollama/ollama:${OLLAMA_ROCM_VERSION}-rocm
+
+RUN sudo dnf install -y -- setpoint=install_weak_deps=False \
+        podman \
+    && sudo dnf clean all
+
+COPY run.sh /usr/local/bin/infer-rocm
+RUN sudo chmod 0755 /usr/local/bin/infer-rocm

@@ -1,0 +1,1120 @@
+#!/usr/bin/env python3
+"""Arrange whichever screens are plugged in.
+
+Sway names dock ports differently every time the dock reconnects, and
+it cannot show one workspace on two outputs. This tool remembers a
+left-to-right order in ~/.config/sway/display-order and places the
+screens that are connected now. It does not pin workspace numbers to
+panels.
+
+One external screen is the primary, at the left. An open laptop sits
+to its right until a swap says otherwise. Two or more externals use
+the remembered order, and an open laptop sits at the left of that row
+until a swap says otherwise. A screen this machine has not seen is
+added at the right.
+
+A closed lid turns the laptop panel off when another screen is
+connected and moves only the windows that were on the laptop onto the
+primary. Windows already on a live screen stay there.
+
+Workspaces are one list. Workspace 1 sits on the left screen, 2 on
+the next, and every higher number stays on the last screen. Super+N
+opens the next missing number there. Number keys themselves are
+Sway's. This does not pin a workspace to a panel: a pin cannot be
+cleared, and a dock port name changes every reconnect.
+
+The watcher listens for screens appearing and disappearing. It does
+not follow ordinary workspace changes. Swap in the Displays menu
+reorders the row when that order is wrong.
+"""
+
+import fcntl
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+
+def runtime_dir():
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "sway")
+
+
+def state_path():
+    return os.path.join(config_dir(), "display-order")
+
+
+def sway_ok():
+    return bool(os.environ.get("SWAYSOCK"))
+
+
+def sway_json(kind):
+    raw = subprocess.check_output(["swaymsg", "-t", kind], text=True)
+    return json.loads(raw)
+
+
+def sway_cmd(cmd, dry=False):
+    if dry:
+        print(f"dry: {cmd}", file=sys.stderr)
+        return True
+    result = subprocess.run(
+        ["swaymsg", cmd],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        return False
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return True
+    if isinstance(data, dict):
+        return bool(data.get("success", True))
+    if isinstance(data, list):
+        return all(item.get("success", True) for item in data if isinstance(item, dict))
+    return True
+
+
+def ident_of(output):
+    return " ".join(
+        part
+        for part in (output.get("make"), output.get("model"), output.get("serial"))
+        if part
+    )
+
+
+def is_internal_output(output):
+    name = (output or {}).get("name") or ""
+    return name.startswith("eDP-") or name.startswith("LVDS-")
+
+
+def base_key(output):
+    serial = (output.get("serial") or "").strip()
+    make = (output.get("make") or "").strip()
+    model = (output.get("model") or "").strip()
+    parts = [part for part in (make, model) if part]
+    if serial.lower() not in ("", "unknown", "0", "noserial"):
+        parts.append(serial)
+    if parts:
+        return " ".join(parts)
+    return output.get("name") or ""
+
+
+def assign_keys(outputs):
+    bases = [(output, base_key(output)) for output in outputs]
+    counts = {}
+    for _output, key in bases:
+        counts[key] = counts.get(key, 0) + 1
+    mapping = {}
+    for output, key in bases:
+        if counts[key] > 1:
+            key = f"{key} {output.get('name') or ''}".strip()
+        mapping[output.get("name") or ""] = key
+    return mapping
+
+
+def resolve(outputs, key, keys):
+    if not key:
+        return None
+    for output in outputs:
+        name = output.get("name") or ""
+        if key in (name, keys.get(name), ident_of(output)):
+            return output
+    return None
+
+
+def rect_point(output):
+    rect = (output or {}).get("rect") or {}
+    return int(rect.get("x") or 0), int(rect.get("y") or 0)
+
+
+def output_width(output):
+    rect = (output or {}).get("rect") or {}
+    width = int(rect.get("width") or 0)
+    if width > 0:
+        return width
+    current = (output or {}).get("current_mode") or {}
+    if current.get("width"):
+        return int(current["width"])
+    modes = (output or {}).get("modes") or []
+    preferred = [mode for mode in modes if mode.get("preferred")]
+    chosen = (preferred or modes or [None])[0]
+    if chosen and chosen.get("width"):
+        return int(chosen["width"])
+    return 1920
+
+
+def sort_outputs(outputs):
+    return sorted(
+        outputs,
+        key=lambda output: (
+            0 if output.get("active") else 1,
+            rect_point(output)[0],
+            rect_point(output)[1],
+            output.get("name") or "",
+        ),
+    )
+
+
+def read_state(path):
+    mode = "extend"
+    order = []
+    if not os.path.isfile(path):
+        return mode, order
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("mode "):
+                value = line.split(None, 1)[1].strip()
+                if value == "extend":
+                    mode = value
+                continue
+            order.append(line)
+    return mode, order
+
+
+def write_state(path, mode, order):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lines = [
+        "# Left-to-right order for the screens this machine has seen.\n",
+        "# Written by sway-displays. One screen per line.\n",
+        f"mode {mode}\n",
+    ]
+    lines.extend(f"{key}\n" for key in order)
+    body = "".join(lines)
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as handle:
+            if handle.read() == body:
+                return False
+    temporary = f"{path}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write(body)
+    os.replace(temporary, path)
+    return True
+
+
+def seed_order(outputs):
+    keys = assign_keys(outputs)
+    active = [output for output in outputs if output.get("active")]
+    ordered = []
+    seen = set()
+    for output in sort_outputs(active):
+        key = keys.get(output.get("name") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+    return ordered
+
+
+def discover(order, outputs):
+    keys = assign_keys(outputs)
+    result = []
+    known = set()
+    for key in order:
+        output = resolve(outputs, key, keys)
+        if output is None:
+            canon = key
+        else:
+            canon = keys.get(output.get("name") or "", key)
+        if canon in known:
+            continue
+        known.add(canon)
+        result.append(canon)
+    extras = []
+    for output in outputs:
+        if is_internal_output(output):
+            continue
+        key = keys.get(output.get("name") or "")
+        if key and key not in known:
+            extras.append(output)
+    for output in sort_outputs(extras):
+        key = keys.get(output.get("name") or "")
+        if key and key not in known:
+            known.add(key)
+            result.append(key)
+    return result
+
+
+def laptop_saved(order, outputs):
+    keys = assign_keys(outputs)
+    for output in outputs:
+        if not is_internal_output(output):
+            continue
+        key = keys.get(output.get("name") or "")
+        for saved in order:
+            resolved = resolve(outputs, saved, keys)
+            if resolved is not None and is_internal_output(resolved):
+                return True
+            if saved == key:
+                return True
+    return False
+
+
+def visual_row(order, outputs, closed):
+    keys = assign_keys(outputs)
+    seen = set()
+    externals = []
+    for key in order:
+        output = resolve(outputs, key, keys)
+        if output is None or is_internal_output(output):
+            continue
+        canon = keys.get(output.get("name") or "")
+        if not canon or canon in seen:
+            continue
+        seen.add(canon)
+        externals.append(canon)
+    extras = []
+    for output in outputs:
+        if is_internal_output(output):
+            continue
+        canon = keys.get(output.get("name") or "")
+        if canon and canon not in seen:
+            extras.append(output)
+    for output in sort_outputs(extras):
+        canon = keys.get(output.get("name") or "")
+        if canon and canon not in seen:
+            seen.add(canon)
+            externals.append(canon)
+
+    laptops = [output for output in outputs if is_internal_output(output)]
+    if not laptops:
+        return externals
+    laptop_key = keys.get(laptops[0].get("name") or "")
+    if not externals:
+        return [laptop_key] if laptop_key else []
+    if closed:
+        return externals
+    if not laptop_key:
+        return externals
+    if not laptop_saved(order, outputs):
+        if len(externals) == 1:
+            return externals + [laptop_key]
+        return [laptop_key] + externals
+
+    row = []
+    seen_row = set()
+    for key in order:
+        output = resolve(outputs, key, keys)
+        if output is None:
+            continue
+        canon = keys.get(output.get("name") or "")
+        if not canon or canon in seen_row:
+            continue
+        if canon != laptop_key and canon not in externals:
+            continue
+        row.append(canon)
+        seen_row.add(canon)
+    for canon in externals:
+        if canon not in seen_row:
+            row.append(canon)
+            seen_row.add(canon)
+    if laptop_key not in seen_row:
+        if len(externals) == 1:
+            row.append(laptop_key)
+        else:
+            row.insert(0, laptop_key)
+    return row
+
+
+def persist_swap(order, outputs, new_row):
+    keys = assign_keys(outputs)
+    present = set(new_row)
+    result = []
+    seen = set()
+    inserted = False
+    for key in order:
+        output = resolve(outputs, key, keys)
+        if output is None:
+            canon = key
+        else:
+            canon = keys.get(output.get("name") or "", key)
+        if canon in present:
+            if not inserted:
+                for item in new_row:
+                    if item not in seen:
+                        result.append(item)
+                        seen.add(item)
+                inserted = True
+            continue
+        if canon in seen:
+            continue
+        result.append(canon)
+        seen.add(canon)
+    if not inserted:
+        result = [item for item in new_row if item not in seen] + result
+    return result
+
+
+def lid_is_closed():
+    try:
+        raw = subprocess.check_output(
+            [
+                "busctl",
+                "get-property",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "LidClosed",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        raw = ""
+    if raw in ("b true", "true"):
+        return True
+    if raw in ("b false", "false"):
+        return False
+    root = "/proc/acpi/button/lid"
+    if os.path.isdir(root):
+        for name in os.listdir(root):
+            state = os.path.join(root, name, "state")
+            try:
+                text = open(state, encoding="utf-8").read()
+            except OSError:
+                continue
+            if "closed" in text:
+                return True
+            if "open" in text:
+                return False
+    return False
+
+
+def effective_closed(closed, outputs):
+    if not closed:
+        return False
+    return any(not is_internal_output(output) for output in outputs)
+
+
+def output_nodes(tree):
+    for node in (tree or {}).get("nodes") or []:
+        if node.get("type") != "output":
+            continue
+        name = node.get("name") or ""
+        if name.startswith("__"):
+            continue
+        yield node
+
+
+def workspace_nodes(output_node):
+    for node in output_node.get("nodes") or []:
+        if node.get("type") == "workspace" and not str(node.get("name", "")).startswith("__"):
+            yield node
+
+
+def window_count(workspace):
+    count = 0
+
+    def walk(node):
+        nonlocal count
+        kids = (node.get("nodes") or []) + (node.get("floating_nodes") or [])
+        if node.get("type") in ("con", "floating_con") and (
+            node.get("pid") or node.get("app_id")
+        ):
+            count += 1
+            return
+        for child in kids:
+            walk(child)
+
+    walk(workspace)
+    return count
+
+
+def spaces_on(tree, output_name):
+    spaces = []
+    for node in output_nodes(tree):
+        if node.get("name") != output_name:
+            continue
+        for workspace in workspace_nodes(node):
+            number = workspace.get("num")
+            spaces.append(
+                {
+                    "name": str(workspace.get("name")),
+                    "num": number if isinstance(number, int) else None,
+                    "windows": window_count(workspace),
+                }
+            )
+    return spaces
+
+
+def workspace_locations(tree):
+    found = {}
+    for node in output_nodes(tree):
+        for workspace in workspace_nodes(node):
+            found[str(workspace.get("name"))] = node.get("name")
+    return found
+
+
+def focused(tree):
+    found = {"id": None, "workspace": None}
+
+    def walk(node, workspace):
+        if node.get("type") == "workspace":
+            workspace = node.get("name")
+        if node.get("focused"):
+            if node.get("type") in ("con", "floating_con") and node.get("id") is not None:
+                found["id"] = node["id"]
+                found["workspace"] = workspace
+            elif node.get("type") == "workspace":
+                found["workspace"] = node.get("name")
+        for child in (node.get("nodes") or []) + (node.get("floating_nodes") or []):
+            walk(child, workspace)
+
+    walk(tree or {}, None)
+    return found
+
+
+def restore_focus(saved):
+    if saved.get("id") is not None and sway_cmd(f"[con_id={saved['id']}] focus"):
+        return
+    name = saved.get("workspace")
+    if name:
+        sway_cmd(f'workspace "{name}"')
+
+
+def model_label(output):
+    if output is None or is_internal_output(output):
+        return "built-in"
+    model = (output.get("model") or "").strip()
+    if model.upper().startswith("DELL "):
+        model = model[5:]
+    return model or "display"
+
+
+def row_outputs(row, outputs):
+    keys = assign_keys(outputs)
+    found = []
+    for key in row:
+        output = resolve(outputs, key, keys)
+        if output is not None:
+            found.append(output)
+    return found
+
+
+def labels_for(row, outputs):
+    chosen = row_outputs(row, outputs)
+    labels = [model_label(output) for output in chosen]
+    counts = {}
+    for label in labels:
+        counts[label] = counts.get(label, 0) + 1
+    if all(count == 1 for count in counts.values()):
+        return labels
+    fixed = []
+    for output, label in zip(chosen, labels):
+        if counts[label] > 1:
+            tail = ((output.get("serial") or "").strip() or (output.get("name") or ""))[-4:]
+            label = f"{label} {tail}".strip()
+        fixed.append(label)
+    return fixed
+
+
+def external_role(index, count):
+    if count == 1:
+        return "Primary"
+    if count == 2:
+        return ("Left", "Right")[index]
+    if count == 3:
+        return ("Left", "Middle", "Right")[index]
+    if index == 0:
+        return "Left"
+    if index == count - 1:
+        return "Right"
+    return f"Screen {index + 1}"
+
+
+def pair_labels(row, outputs):
+    labels = labels_for(row, outputs)
+    pairs = []
+    for index in range(len(labels) - 1):
+        pairs.append((index, f"Swap {labels[index]} and {labels[index + 1]}"))
+    counts = {}
+    for _index, text in pairs:
+        counts[text] = counts.get(text, 0) + 1
+    if all(count == 1 for count in counts.values()):
+        return pairs
+    seen = {}
+    fixed = []
+    for index, text in pairs:
+        seen[text] = seen.get(text, 0) + 1
+        if counts[text] > 1:
+            text = f"{text} ({seen[text]})"
+        fixed.append((index, text))
+    return fixed
+
+
+def positions_needed(row, outputs):
+    keys = assign_keys(outputs)
+    needed = []
+    cursor = 0
+    for key in row:
+        output = resolve(outputs, key, keys)
+        if output is None:
+            continue
+        width = output_width(output)
+        if output.get("active"):
+            cur_x, cur_y = rect_point(output)
+            if cur_x != cursor or cur_y != 0:
+                needed.append((output.get("name"), cursor, 0))
+        cursor += width
+    return needed
+
+
+def plan_layout(outputs, tree, closed, mode, order):
+    if not order:
+        order = seed_order(outputs)
+    order = discover(order, outputs)
+    closed = effective_closed(closed, outputs)
+    row = visual_row(order, outputs, closed)
+    keys = assign_keys(outputs)
+    enable = []
+    for key in row:
+        output = resolve(outputs, key, keys)
+        if output is not None and not output.get("active"):
+            enable.append(output.get("name"))
+    disable = []
+    moves = []
+    if closed:
+        for output in outputs:
+            if is_internal_output(output) and output.get("active"):
+                disable.append(output.get("name"))
+                primary = next(iter(row_outputs(row, outputs)), None)
+                if primary is None:
+                    break
+                for space in spaces_on(tree, output.get("name")):
+                    if space["windows"] <= 0:
+                        continue
+                    moves.append((space["name"], primary.get("name"), space["windows"]))
+                break
+    return {
+        "order": order,
+        "row": row,
+        "closed": closed,
+        "enable": enable,
+        "disable": disable,
+        "pos": positions_needed(row, outputs),
+        "move": moves,
+    }
+
+
+def workspace_text(tree, output_name):
+    numbers = []
+    for space in spaces_on(tree, output_name):
+        if space["num"] is None:
+            numbers.append(space["name"])
+        else:
+            numbers.append(str(space["num"]))
+    return ", ".join(numbers) or "empty"
+
+
+def menu_line(role, model, detail):
+    return f"{role:<10}{model:<18}{detail}"
+
+
+def describe():
+    outputs = sway_json("get_outputs")
+    tree = sway_json("get_tree")
+    mode, order = read_state(state_path())
+    closed = effective_closed(lid_is_closed(), outputs)
+    if not order:
+        order = seed_order(outputs)
+    order = discover(order, outputs)
+    row = visual_row(order, outputs, closed)
+    keys = assign_keys(outputs)
+    labels = labels_for(row, outputs)
+    chosen = row_outputs(row, outputs)
+    externals = [output for output in chosen if not is_internal_output(output)]
+    external_index = 0
+    lines = []
+    cursor = 0
+    for output, label in zip(chosen, labels):
+        width = output_width(output)
+        if is_internal_output(output):
+            role = "Laptop"
+        else:
+            role = external_role(external_index, len(externals))
+            external_index += 1
+        if not output.get("active"):
+            detail = "off"
+        else:
+            detail = workspace_text(tree, output.get("name"))
+            cur_x, cur_y = rect_point(output)
+            if cur_x != cursor or cur_y != 0:
+                detail = f"{detail}, shifted"
+        lines.append(menu_line(role, label, detail))
+        cursor += width
+    for output in outputs:
+        if not is_internal_output(output):
+            continue
+        key = keys.get(output.get("name") or "")
+        if key in row:
+            continue
+        state = "closed" if closed else "off"
+        lines.append(menu_line("Laptop", "built-in", state))
+        break
+    lines.extend(action_rows(pair_labels(row, outputs)))
+    return lines
+
+
+def action_rows(pairs):
+    rows = [text for _index, text in pairs]
+    rows.append("New workspace")
+    rows.append("Arrange connected displays")
+    return rows
+
+
+def move_workspace(name, connector, windows, dry=False):
+    if windows:
+        return sway_cmd(
+            f'[workspace="^{re.escape(name)}$"] move workspace to output "{connector}"',
+            dry=dry,
+        )
+    if not sway_cmd(f'workspace "{name}"', dry=dry):
+        return False
+    return sway_cmd(f'move workspace to output "{connector}"', dry=dry)
+
+
+def proc_cmdline(pid):
+    try:
+        raw = open(f"/proc/{pid}/cmdline", "rb").read()
+    except OSError:
+        return ""
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+
+
+def stop_mirror():
+    """Stop a mirror left by an older build. Mirroring is no longer offered."""
+    path = os.path.join(runtime_dir(), "sway-displays.mirror.pid")
+    if not os.path.isfile(path):
+        return
+    try:
+        pid = int(open(path, encoding="utf-8").read().split()[0])
+    except (OSError, ValueError):
+        pid = None
+    if pid and "wl-mirror" in proc_cmdline(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def summary_of(planned, placed, moved):
+    if not placed and not moved and not planned["enable"] and not planned["disable"]:
+        if planned["closed"]:
+            return "Lid closed, already arranged"
+        return "Already arranged"
+    bits = []
+    if planned["disable"]:
+        bits.append("laptop off")
+    if placed:
+        bits.append("placed " + ", ".join(placed))
+    if moved:
+        bits.append("moved " + ", ".join(moved))
+    return "; ".join(bits) or "Arranged"
+
+
+def role_names(row, outputs, names):
+    labels = labels_for(row, outputs)
+    found = []
+    for name in names:
+        for output, label in zip(row_outputs(row, outputs), labels):
+            if output.get("name") == name:
+                found.append(label)
+                break
+    return found
+
+
+def apply_layout(closed=None, dry=False):
+    if closed is None:
+        closed = lid_is_closed()
+    outputs = sway_json("get_outputs")
+    tree = sway_json("get_tree")
+    saved = focused(tree)
+    mode, order = read_state(state_path())
+    planned = plan_layout(outputs, tree, closed, mode, order)
+    if dry:
+        labels = labels_for(planned["row"], outputs)
+        print("row: " + " | ".join(labels), file=sys.stderr)
+        print("enable: " + ", ".join(planned["enable"]), file=sys.stderr)
+        print("disable: " + ", ".join(planned["disable"]), file=sys.stderr)
+        print(
+            "pos: " + ", ".join(f"{name} {x},{y}" for name, x, y in planned["pos"]),
+            file=sys.stderr,
+        )
+        print(
+            "move: " + ", ".join(f"{name}->{dest}" for name, dest, _windows in planned["move"]),
+            file=sys.stderr,
+        )
+        return summary_of(planned, [], [])
+
+    stop_mirror()
+    write_state(state_path(), mode, planned["order"])
+    changed = False
+    for name in planned["enable"]:
+        if sway_cmd(f'output "{name}" enable'):
+            changed = True
+    if planned["enable"]:
+        outputs = sway_json("get_outputs")
+    positions = positions_needed(planned["row"], outputs)
+    placed = []
+    for name, x, y in positions:
+        if sway_cmd(f'output "{name}" pos {x} {y}'):
+            placed.append(name)
+            changed = True
+    if positions:
+        outputs = sway_json("get_outputs")
+    for name in planned["disable"]:
+        live = next((output for output in outputs if output.get("name") == name), None)
+        if live and live.get("active") and sway_cmd(f'output "{name}" disable'):
+            changed = True
+    moved = []
+    if planned["move"]:
+        tree = sway_json("get_tree")
+        locations = workspace_locations(tree)
+        for name, dest, windows in planned["move"]:
+            if locations.get(name) == dest:
+                continue
+            changed = True
+            if move_workspace(name, dest, windows):
+                moved.append(f"workspace {name} to the primary")
+    if changed:
+        restore_focus(saved)
+    placed_labels = role_names(planned["row"], outputs, placed)
+    return summary_of(planned, placed_labels or placed, moved)
+
+
+def hold_lock(name, blocking):
+    path = os.path.join(runtime_dir(), name)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    flags = fcntl.LOCK_EX
+    if not blocking:
+        flags |= fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, flags)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def apply_once(closed=None, dry=False):
+    lock = hold_lock("sway-displays.apply", blocking=True)
+    if lock is None:
+        return "Could not lock the display layout"
+    try:
+        return apply_layout(closed=closed, dry=dry)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return "Sway did not answer"
+    finally:
+        os.close(lock)
+
+
+def all_numbered(tree):
+    found = []
+    for node in output_nodes(tree):
+        for workspace in workspace_nodes(node):
+            number = workspace.get("num")
+            if not isinstance(number, int) or number < 1:
+                continue
+            found.append(
+                {
+                    "name": str(workspace.get("name")),
+                    "num": number,
+                    "windows": window_count(workspace),
+                    "output": node.get("name"),
+                }
+            )
+    found.sort(key=lambda space: space["num"])
+    return found
+
+
+def workspace_groups(spaces, slots):
+    """Lowest numbers fill from the left. Every extra stays on the last screen."""
+    ordered = sorted(spaces, key=lambda space: space["num"])
+    if slots <= 0:
+        return []
+    if slots == 1:
+        return [ordered]
+    head = min(len(ordered), slots - 1)
+    groups = [[space] for space in ordered[:head]]
+    groups.extend([] for _ in range(slots - 1 - head))
+    groups.append(ordered[head:])
+    return groups
+
+
+def active_seats():
+    outputs, _mode, _order, _closed, row = prepared_row()
+    return [
+        output.get("name")
+        for output in row_outputs(row, outputs)
+        if output.get("active") and output.get("name")
+    ]
+
+
+def toast(text):
+    if os.environ.get("SWAY_DISPLAYS_TOAST") != "1":
+        return
+    subprocess.run(
+        [
+            "notify-send",
+            "-a",
+            "Workspaces",
+            "-h",
+            "string:x-canonical-private-synchronous:workspaces",
+            "Workspaces",
+            text,
+        ],
+        check=False,
+    )
+
+
+def publish(text, announce=False):
+    if announce:
+        toast(text)
+    return text
+
+
+def create_on_last(number, seats):
+    # Do not use `workspace N output`. That rule sticks until reload
+    # and cannot be cleared. Open the number, then move it if a
+    # leftover pin from this login put it on the wrong screen.
+    # A [workspace=] criteria matches containers. A new workspace has
+    # none, so that move returns "No matching node."
+    last = seats[-1]
+    sway_cmd(f'focus output "{last}"')
+    if not sway_cmd(f"workspace number {number}"):
+        return False
+    tree = sway_json("get_tree")
+    for node in output_nodes(tree):
+        for workspace in workspace_nodes(node):
+            if str(workspace.get("name")) != str(number):
+                continue
+            if node.get("name") == last:
+                return True
+            return move_workspace(str(number), last, window_count(workspace))
+    return sway_cmd(f'move workspace to output "{last}"')
+
+
+def realign_actions(row, outputs, tree):
+    chosen = [output for output in row_outputs(row, outputs) if output.get("active")]
+    groups = workspace_groups(all_numbered(tree), len(chosen))
+    actions = []
+    for output, group in zip(chosen, groups):
+        if not group:
+            continue
+        dest = output.get("name")
+        lowest = group[0]
+        covered = False
+        for space in reversed(group[1:]):
+            if space["output"] != dest:
+                actions.append(("move", space, dest))
+                covered = True
+        if lowest["output"] != dest:
+            actions.append(("move", lowest, dest))
+        elif covered:
+            actions.append(("show", lowest, dest))
+    return chosen, groups, actions
+
+
+def next_missing(spaces):
+    numbers = set(spaces)
+    if not numbers:
+        return 1
+    limit = max(numbers) + 1
+    for candidate in range(1, limit):
+        if candidate not in numbers:
+            return candidate
+    return limit
+
+
+def new_layout():
+    """Open the next missing number on the last screen. Do not renumber."""
+    seats = active_seats()
+    if not seats:
+        return publish("No screen is connected", announce=True)
+    spaces = {space["num"] for space in all_numbered(sway_json("get_tree"))}
+    nxt = next_missing(spaces)
+    if nxt > 10:
+        return publish("Workspaces 1 through 10 are already open", announce=True)
+    if not create_on_last(nxt, seats):
+        return publish("Could not open a workspace", announce=True)
+    return publish(f"Workspace {nxt} on the last screen")
+
+
+def settle_layout():
+    """Move a workspace that landed on the wrong screen. Do not renumber."""
+    outputs, _mode, _order, _closed, row = prepared_row()
+    tree = sway_json("get_tree")
+    saved = focused(tree)
+    _chosen, _groups, actions = realign_actions(row, outputs, tree)
+    moved_focus = False
+    acted = False
+    for kind, space, dest in actions:
+        if kind != "move":
+            continue
+        acted = True
+        if space["name"] == saved.get("workspace"):
+            moved_focus = True
+        move_workspace(space["name"], dest, space["windows"])
+    if acted and not moved_focus:
+        restore_focus(saved)
+        time.sleep(0.2)
+        restore_focus(saved)
+
+
+def with_lock(fn):
+    lock = hold_lock("sway-displays.apply", blocking=True)
+    if lock is None:
+        return "Could not lock the display layout"
+    try:
+        return fn()
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return "Sway did not answer"
+    finally:
+        os.close(lock)
+
+
+def arrange(closed=None):
+    """Place the screens, then seat workspace 1, 2, … on that row."""
+    text = apply_once(closed=closed)
+    with_lock(settle_layout)
+    return text
+
+
+def prepared_row():
+    outputs = sway_json("get_outputs")
+    mode, order = read_state(state_path())
+    if not order:
+        order = seed_order(outputs)
+    order = discover(order, outputs)
+    closed = effective_closed(lid_is_closed(), outputs)
+    return outputs, mode, order, closed, visual_row(order, outputs, closed)
+
+
+def swap_neighbors(label):
+    outputs, mode, order, _closed, row = prepared_row()
+    index = None
+    for pair_index, text in pair_labels(row, outputs):
+        if text == label:
+            index = pair_index
+            break
+    legacy = {
+        "Swap left and middle": 0,
+        "Swap middle and right": 1,
+        "Swap left and right": 0,
+        "Swap the monitors": 0,
+    }
+    if index is None and label in legacy and legacy[label] + 1 < len(row):
+        index = legacy[label]
+    if index is None or index + 1 >= len(row):
+        return "Nothing to swap"
+    new_row = list(row)
+    new_row[index], new_row[index + 1] = new_row[index + 1], new_row[index]
+    new_order = persist_swap(order, outputs, new_row)
+    write_state(state_path(), mode, new_order)
+    applied = arrange()
+    pretty = label.removeprefix("Swap ")
+    return f"Swapped {pretty}. {applied}"
+
+
+def output_event(line):
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(event.get("output"), dict)
+
+
+def watch():
+    lock = hold_lock("sway-displays.watch", blocking=False)
+    if lock is None:
+        return 0
+    # Login places the row and seats the numbered workspaces once.
+    # After that, only a screen appearing or disappearing does it again.
+    arrange()
+    proc = subprocess.Popen(
+        ["swaymsg", "-t", "subscribe", "-m", '["output"]'],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        stream = proc.stdout
+        while True:
+            line = stream.readline()
+            if not line:
+                break
+            if not output_event(line):
+                continue
+            time.sleep(0.5)
+            while True:
+                ready, _, _ = select.select([stream], [], [], 0)
+                if not ready:
+                    break
+                extra = stream.readline()
+                if not extra:
+                    break
+            arrange()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return 0
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "apply"
+    if not sway_ok():
+        print("sway is not running", file=sys.stderr)
+        return 1
+    if command in ("--print", "print"):
+        print("\n".join(describe()))
+        return 0
+    if command == "apply":
+        print(apply_once())
+        return 0
+    if command == "dry-run":
+        print(apply_once(dry=True))
+        return 0
+    if command == "lid" and len(argv) > 2 and argv[2] in ("close", "open"):
+        time.sleep(0.3)
+        print(arrange(closed=argv[2] == "close"))
+        return 0
+    if command == "swap":
+        print(swap_neighbors(" ".join(argv[2:])))
+        return 0
+    if command == "new":
+        print(with_lock(new_layout))
+        return 0
+    if command == "mode" and len(argv) > 2 and argv[2] == "extend":
+        print(arrange())
+        return 0
+    if command == "mode" and len(argv) > 2 and argv[2] == "mirror":
+        print("Mirroring is off. " + arrange())
+        return 0
+    if command == "watch":
+        return watch()
+    print(
+        "usage: sway-displays --print|apply|dry-run|watch|new|"
+        "lid close|lid open|swap LABEL|mode extend",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

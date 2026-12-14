@@ -1,0 +1,196 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 28,
+  "spacing": 3,
+  "margin-top": 0,
+  "modules-left": [
+    "custom/launch",
+    "sway/workspaces",
+    "hyprland/workspaces",
+    "sway/window",
+    "hyprland/window"
+  ],
+  "modules-center": ["clock", "custom/spotify"],
+  "modules-right": [
+    "custom/privacy",
+    "custom/usage",
+    "custom/coffee",
+    "custom/agents",
+    "custom/tailscale",
+    "custom/bluetooth",
+    "custom/wifi",
+    "pulseaudio",
+    "battery",
+    "tray"
+  ],
+
+  // Four dots. Click opens the menu. Themes are Look → Theme.
+  "custom/launch": {
+    "exec": "bar-tools menu-icon",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 30,
+    "tooltip": true,
+    "on-click": "waybar-launch"
+  },
+
+  "custom/agents": {
+    "exec": "bar-tools agents-icon",
+    "return-type": "json",
+    "format": "{text}",
+    "hide-empty-text": true,
+    "tooltip": true,
+    "on-click": "sway-agents"
+  },
+
+  "custom/privacy": {
+    "exec": "waybar-privacy",
+    "return-type": "json",
+    "format": "{text}",
+    "hide-empty-text": true,
+    "restart-interval": 2,
+    "tooltip": true
+  },
+
+  "sway/workspaces": {
+    "disable-scroll": true,
+    "all-outputs": false,
+    "format": "{name}",
+    "persistent-workspaces": {
+      "1": [],
+      "2": [],
+      "3": [],
+      "4": [],
+      "5": []
+    }
+  },
+
+  "hyprland/workspaces": {
+    "format": "{id}",
+    "on-click": "activate",
+    "all-outputs": false,
+    "tooltip": false,
+    "persistent-workspaces": {
+      "*": 5
+    }
+  },
+
+  "hyprland/window": {
+    "format": "{}",
+    "max-length": 48,
+    "separate-outputs": true
+  },
+
+  "clock": {
+    "format": "{:%a %d %b  %H:%M}",
+    "tooltip-format": "<big>{:%Y %B}</big>\n<tt><small>{calendar}</small></tt>"
+  },
+
+  // Song title, to the right of the clock. Empty while Spotify is idle,
+  // and while Look has hidden it. Right-click hides it. Scroll changes track.
+  "custom/spotify": {
+    "exec": "spotify-now",
+    "return-type": "json",
+    "format": "{text}",
+    "hide-empty-text": true,
+    "interval": 1,
+    "tooltip": true,
+    "on-click": "spotify-now play-pause",
+    "on-click-right": "spotify-now toggle",
+    "on-scroll-up": "spotify-now next",
+    "on-scroll-down": "spotify-now previous"
+  },
+
+  // Speaker pictures are icons/speaker-*.svg. Volume picks the state class.
+  // Click opens the mixer in the same dark purple as the menus.
+  "pulseaudio": {
+    "format": " ",
+    "format-muted": " ",
+    "tooltip-format-muted": "Muted",
+    "states": {
+      "vol-low": 33,
+      "vol-mid": 66,
+      "vol-high": 100
+    },
+    "tooltip": true,
+    "tooltip-format": "{volume}%",
+    "scroll-step": 5,
+    "on-click": "volume-mixer",
+    "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+  },
+
+  // Chip toggles a strip under the bar. Polls run only while that strip is open.
+  "custom/usage": {
+    "exec": "usage-bar status",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 1,
+    "tooltip": true,
+    "on-click": "usage-bar toggle"
+  },
+
+  // Radio picture. Click lists connected devices. The power row is in that menu.
+  "custom/bluetooth": {
+    "exec": "waybar-bluetooth",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 5,
+    "tooltip": true,
+    "on-click": "waybar-bluetooth menu"
+  },
+
+  // Nine-dot Tailscale mark. Connected turns the logo dots white.
+  "custom/tailscale": {
+    "exec": "bar-tools tailscale-icon",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 5,
+    "tooltip": true
+  },
+
+  // Full mug with steam. Stay awake turns the stroke white.
+  "custom/coffee": {
+    "exec": "bar-tools coffee-icon",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 2,
+    "tooltip": true,
+    "on-click": "bar-tools awake toggle"
+  },
+
+  "battery": {
+    "format": "{capacity}%",
+    "format-charging": "{capacity}% charging",
+    "format-plugged": "{capacity}%",
+    "tooltip-format": "{capacity}%",
+    "tooltip-format-charging": "{capacity}% charging",
+    "tooltip-format-plugged": "{capacity}% plugged",
+    "states": {
+      "bat-critical": 15,
+      "bat-low": 30,
+      "bat-half": 60,
+      "bat-full": 100
+    },
+    "on-click": "waybar-launch power"
+  },
+
+  "custom/wifi": {
+    "exec": "waybar-wifi",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 5,
+    "tooltip": true,
+    "on-click": "nm-connection-editor"
+  },
+
+  "tray": {
+    "icon-size": 16, // icon-size 16
+    "spacing": 5,
+    "icons": {
+      "nm-applet": false,
+      "blueman": false,
+      "blueman-tray": false
+    }
+  }
+}

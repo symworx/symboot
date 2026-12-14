@@ -1,0 +1,52 @@
+# Theme Rose Pine — Ptyxis palette
+# Accents from Lattice Rosé Pine Moon, lifted for contrast.
+# Canvas #3C2554; body text is a crisper near-white #F6F4FC.
+
+[Palette]
+Name=Theme Rose Pine
+
+[Light]
+Foreground=#F6F4FC
+Background=#3C2554
+Cursor=#F8CA88
+TitlebarForeground=#F6F4FC
+TitlebarBackground=#4A3270
+Color0=#2E1A42
+Color1=#F07A9A
+Color2=#56B4D0
+Color3=#F8CA88
+Color4=#A8D8E0
+Color5=#D2B6F2
+Color6=#F0A8A4
+Color7=#D6D2E6
+Color8=#A09AB8
+Color9=#F07A9A
+Color10=#56B4D0
+Color11=#F8CA88
+Color12=#A8D8E0
+Color13=#D2B6F2
+Color14=#F0A8A4
+Color15=#F6F4FC
+
+[Dark]
+Foreground=#F6F4FC
+Background=#3C2554
+Cursor=#F8CA88
+TitlebarForeground=#F6F4FC
+TitlebarBackground=#4A3270
+Color0=#2E1A42
+Color1=#F07A9A
+Color2=#56B4D0
+Color3=#F8CA88
+Color4=#A8D8E0
+Color5=#D2B6F2
+Color6=#F0A8A4
+Color7=#D6D2E6
+Color8=#A09AB8
+Color9=#F07A9A
+Color10=#56B4D0
+Color11=#F8CA88
+Color12=#A8D8E0
+Color13=#D2B6F2
+Color14=#F0A8A4
+Color15=#F6F4FC

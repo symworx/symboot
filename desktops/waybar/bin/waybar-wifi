@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Wi-Fi picture for the bar.
+
+Prints one JSON object. The text is a space so the picture comes from CSS.
+The tooltip may name the network. The bar does not.
+
+Cuts match the GNOME signal icons: weak through 30, ok through 55, and
+good above that. Zero through five is the empty picture, which this set
+does not include.
+"""
+
+import json
+import subprocess
+import sys
+
+
+def run(args):
+    done = subprocess.run(args, check=False, text=True, capture_output=True)
+    return done.stdout
+
+
+def split_nmcli(line):
+    parts = []
+    buf = []
+    escaped = False
+    for ch in line:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == ":":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def emit(klass, tip):
+    json.dump({"text": " ", "class": klass, "tooltip": tip}, sys.stdout)
+    sys.stdout.write("\n")
+
+
+def main():
+    radio = run(["nmcli", "-g", "WIFI", "radio"]).strip().lower()
+    if radio == "disabled":
+        emit("wifi-off", "Wi-Fi off")
+        return
+
+    devices = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+    dev = None
+    ssid = ""
+    connected = False
+    for line in devices.splitlines():
+        parts = split_nmcli(line)
+        if len(parts) < 4:
+            continue
+        device, kind, state, connection = parts[0], parts[1], parts[2], parts[3]
+        if kind != "wifi" or device.startswith("p2p"):
+            continue
+        if state == "connected":
+            dev = device
+            ssid = connection
+            connected = True
+            break
+        if dev is None:
+            dev = device
+    if not connected or dev is None:
+        emit("wifi-off", "Wi-Fi disconnected")
+        return
+
+    listing = run(
+        [
+            "nmcli",
+            "-t",
+            "-f",
+            "IN-USE,SIGNAL,SSID",
+            "device",
+            "wifi",
+            "list",
+            "ifname",
+            dev,
+            "--rescan",
+            "no",
+        ]
+    )
+    signal = None
+    for line in listing.splitlines():
+        parts = split_nmcli(line)
+        if parts and parts[0] == "*":
+            try:
+                signal = int(parts[1])
+            except (ValueError, IndexError):
+                signal = None
+            if len(parts) > 2 and parts[2]:
+                ssid = parts[2]
+            break
+    if signal is None:
+        emit("wifi-off", "Wi-Fi disconnected")
+        return
+    if signal <= 5:
+        klass = "wifi-off"
+    elif signal <= 30:
+        klass = "wifi-weak"
+    elif signal <= 55:
+        klass = "wifi-ok"
+    else:
+        klass = "wifi-good"
+    tip = f"{ssid} {signal}%" if ssid else f"Wi-Fi {signal}%"
+    emit(klass, tip)
+
+
+if __name__ == "__main__":
+    main()

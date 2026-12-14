@@ -1,0 +1,1131 @@
+#!/usr/bin/env bash
+# One menu for the four dots on the left of the bar.
+# A click on the dots toggles it. Super+Space does too, and so does Super+D.
+# Super+M hides the focused window on the scratchpad. A bare Super tap does not.
+# On Hyprland, a Super tap still opens the window list.
+# Return runs a row. Right or Super+L opens a row that leads somewhere.
+# Left, Super+H, or Escape goes back one level. On the first page, Escape closes it.
+# Rows carry an icon. Text size, recording, reminders, and stay awake live here.
+set -euo pipefail
+
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+pidfile="${runtime}/waybar-launch.pid"
+lock="${runtime}/waybar-launch.lock"
+stamp="${runtime}/waybar-last-bind"
+choice_file="${runtime}/waybar-launch.choice"
+menu_rc=0
+# A chord's binding lands well under this if Super is still down. A slower
+# release still counts as a chord so Super+number does not also open the menu.
+chord_ns=500000000
+rofi_theme="${XDG_CONFIG_HOME:-$HOME/.config}/rofi/purple.rasi"
+rofi_color=()
+[[ -f "$rofi_theme" ]] && rofi_color=(-theme "$rofi_theme")
+
+menu_keys() {
+    local helper="${HOME}/.local/bin/menu-keys"
+    [[ -x "$helper" ]] || return 0
+    "$helper" "$@" || true
+}
+trap 'menu_keys restore' EXIT
+
+# Super+j/k move the row. Super+h/l step out of a page and into one.
+# The compositor binding returns when rofi exits.
+run_rofi() {
+    menu_keys suspend
+    set +e
+    command rofi "$@"
+    local rc=$?
+    menu_keys restore
+    # set -e treats a non-zero return as a failed command and leaves the
+    # script. Left, Right, and Escape need that code to reach read_choice.
+    return "$rc"
+}
+TEXT_PT=""
+
+if [[ -n "${SWAYSOCK:-}" ]]; then
+    compositor=sway
+elif [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    compositor=hyprland
+else
+    compositor=sway
+fi
+
+super_is_chord() {
+    local last now
+    [[ "${1:-}" == "--super" ]] || return 1
+    [[ -f "$stamp" ]] || return 1
+    last="$(<"$stamp")"
+    now="$(date +%s%N)"
+    [[ "$last" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] || return 1
+    (( now >= last && now - last < chord_ns ))
+}
+
+close_menu() {
+    local pid=""
+    [[ -f "$pidfile" ]] || return 0
+    pid="$(<"$pidfile")"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+    fi
+}
+
+# Painted copies of the symbolic icons. One flat color for this theme.
+menu_icons_ready=0
+menu_icon_file() {
+    local name="$1"
+    local dir="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/menu"
+    if [[ "$menu_icons_ready" == 0 && ! -f "$dir/view-app-grid-symbolic.svg" ]]; then
+        menu_icons_ready=1
+        bar_tools menu-icons >/dev/null 2>&1 || true
+    fi
+    if [[ -f "$dir/${name}.svg" ]]; then
+        printf '%s' "$dir/${name}.svg"
+    else
+        printf '%s' "$name"
+    fi
+}
+
+icon_for() {
+    local label="${1% ›}"
+    case "$label" in
+        Apps) menu_icon_file view-app-grid-symbolic ;;
+        Term) menu_icon_file utilities-terminal-symbolic ;;
+        Emacs) menu_icon_file accessories-text-editor-symbolic ;;
+        Web) menu_icon_file web-browser-symbolic ;;
+        Files) menu_icon_file system-file-manager-symbolic ;;
+        Look | Theme | Hue | Background | "Lock picture") menu_icon_file preferences-desktop-appearance-symbolic ;;
+        Desk | Displays) menu_icon_file video-display-symbolic ;;
+        Capture) menu_icon_file camera-photo-symbolic ;;
+        "Text size") menu_icon_file preferences-desktop-font-symbolic ;;
+        Icons | minimalistic | line) menu_icon_file battery-level-100-symbolic ;;
+        Record | Region) menu_icon_file media-record-symbolic ;;
+        "Stop recording") menu_icon_file media-playback-stop-symbolic ;;
+        "Full screen") menu_icon_file video-display-symbolic ;;
+        Remind | "New reminder" | Reminders*) printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/remind.svg" ;;
+        "Clear all") menu_icon_file user-trash-symbolic ;;
+        "Stay awake" | "Allow idle") printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/coffee-menu.svg" ;;
+        Session | "Log out") menu_icon_file system-log-out-symbolic ;;
+        "Power saver") printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/power-saver.svg" ;;
+        Balanced) printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/power-balanced.svg" ;;
+        "High performance") printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/icons/power-performance.svg" ;;
+        Keys) menu_icon_file input-keyboard-symbolic ;;
+        Lock) menu_icon_file system-lock-screen-symbolic ;;
+        Suspend) menu_icon_file system-shutdown-symbolic ;;
+        Volume | "Hide song" | "Show song") menu_icon_file audio-volume-high-symbolic ;;
+        Brightness) menu_icon_file display-brightness-symbolic ;;
+        "Key light") menu_icon_file keyboard-brightness-symbolic ;;
+        Screenshot) menu_icon_file camera-photo-symbolic ;;
+        *)
+            if [[ "$label" =~ ^([0-9]+)\ pt$ && "${BASH_REMATCH[1]}" == "$TEXT_PT" ]]; then
+                menu_icon_file object-select-symbolic
+            fi
+            ;;
+    esac
+}
+
+bar_tools() {
+    local bin="${HOME}/.local/bin/bar-tools"
+    if [[ -x "$bin" ]]; then
+        "$bin" "$@"
+        return
+    fi
+    if command -v bar-tools >/dev/null 2>&1; then
+        bar-tools "$@"
+        return
+    fi
+    return 127
+}
+
+# menu_row is the 0-based row to highlight. Each menu() call consumes it.
+menu_row=0
+
+menu() {
+    local lines="$1" prompt="$2" width="$3" old="" label icon input selected
+    shift 3
+    selected="${menu_row:-0}"
+    menu_row=0
+    if [[ -f "$pidfile" ]]; then
+        old="$(<"$pidfile")"
+        if [[ ! "$old" =~ ^[0-9]+$ ]] || ! kill -0 "$old" 2>/dev/null; then
+            rm -f "$pidfile"
+        fi
+    fi
+    input="$(mktemp)"
+    for label in "$@"; do
+        icon="$(icon_for "$label")"
+        if [[ -n "$icon" ]]; then
+            printf '%s\0icon\x1f%s\n' "$label" "$icon" >>"$input"
+        else
+            printf '%s\n' "$label" >>"$input"
+        fi
+    done
+    set +e
+    # 10 left/Super+h, 11 right/Super+l, 12 Escape. A killed rofi is 1.
+    run_rofi -dmenu -i -show-icons -p "$prompt" -no-custom -pid "$pidfile" \
+        -selected-row "$selected" \
+        -kb-row-up "Up,Super+k" \
+        -kb-row-down "Down,Super+j" \
+        -kb-cancel "Control+g" \
+        -kb-custom-1 "Left,Super+h" \
+        -kb-custom-2 "Right,Super+l" \
+        -kb-custom-3 "Escape" \
+        "${rofi_color[@]}" \
+        -theme-str "window {location: center; anchor: center; width: ${width}px;} listview {lines: ${lines};}" \
+        <"$input" >"$choice_file"
+    menu_rc=$?
+    set -e
+    rm -f "$input"
+}
+
+# nav is accept, into, or back. Anything else closes the whole menu,
+# including a second Super+Space, which kills rofi from outside.
+read_choice() {
+    choice=""
+    nav=close
+    [[ -f "$choice_file" ]] && choice="$(<"$choice_file")"
+    choice="${choice//$'\n'/}"
+    choice="${choice% ›}"
+    case "$menu_rc" in
+        0) nav=accept ;;
+        10|12) nav=back ;;
+        11) nav=into ;;
+        *) nav=close ;;
+    esac
+    if [[ "$nav" == close ]]; then
+        exit 0
+    fi
+}
+
+notify() {
+    notify-send -e -a Menu -h string:x-canonical-private-synchronous:waybar-menu "$1" "${2:-}" >/dev/null 2>&1 || true
+}
+
+# Labels stay in this order. Ids are the files under ~/.config/foot/themes/.
+theme_labels=(Day Dark Unicorn Pearl "Rose Pine" Ristretto)
+theme_ids=(theme-day theme-dark theme-unicorn theme-unicorn-pearl theme-rosepine theme-ristretto)
+
+current_theme() {
+    local ini="${XDG_CONFIG_HOME:-$HOME/.config}/foot/foot.ini"
+    local line
+    line="$(grep -E '^include=' "$ini" 2>/dev/null | head -1 || true)"
+    basename "${line#include=}"
+}
+
+set_foot_theme() {
+    local id="$1"
+    local config="${XDG_CONFIG_HOME:-$HOME/.config}/foot"
+    local ini="$config/foot.ini"
+    local theme="$config/themes/$id"
+    local tmp
+    [[ -f "$ini" && -f "$theme" ]] || return 1
+    tmp="$(mktemp)"
+    awk -v path="$theme" '
+        /^include=/ { print "include=" path; found=1; next }
+        { print }
+        END { if (!found) print "include=" path }
+    ' "$ini" >"$tmp"
+    mv "$tmp" "$ini"
+}
+
+choose_theme() {
+    local current i selected=0 id
+    while true; do
+        current="$(current_theme)"
+        selected=0
+        for i in "${!theme_ids[@]}"; do
+            if [[ "${theme_ids[$i]}" == "$current" ]]; then
+                selected="$i"
+                break
+            fi
+        done
+        menu_row="$selected"
+        menu 6 Theme 180 "${theme_labels[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        for i in "${!theme_labels[@]}"; do
+            [[ "${theme_labels[$i]}" == "$choice" ]] || continue
+            id="${theme_ids[$i]}"
+            if ! set_foot_theme "$id"; then
+                notify Foot "Could not set ${theme_labels[$i]}"
+                break
+            fi
+            notify Foot "${theme_labels[$i]} — next window"
+            break
+        done
+    done
+}
+
+choose_background() {
+    local bin="${HOME}/.local/bin/desktop-background"
+    local labels=(Ristretto Mandelbrot Midnight)
+    local ids=(ristretto mandelbrot midnight)
+    local current="" i selected=0
+    [[ -x "$bin" ]] || return 0
+    while true; do
+        current="$("$bin" current 2>/dev/null || true)"
+        selected=0
+        for i in "${!ids[@]}"; do
+            if [[ "${ids[$i]}" == "$current" ]]; then
+                selected="$i"
+                break
+            fi
+        done
+        menu_row="$selected"
+        menu 3 Background 220 "${labels[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        for i in "${!labels[@]}"; do
+            if [[ "${labels[$i]}" == "$choice" ]]; then
+                "$bin" set "${ids[$i]}"
+                break
+            fi
+        done
+    done
+}
+
+choose_lock() {
+    local bin="${HOME}/.local/bin/lock-rain"
+    local labels=("Match theme" "Desktop" "Glyph rain" "Glyph rain, multi-color" "Coffee break")
+    local ids=(theme desktop green multi coffee)
+    local current="" i selected=0
+    [[ -x "$bin" ]] || return 0
+    while true; do
+        current="$("$bin" current 2>/dev/null || true)"
+        selected=0
+        for i in "${!ids[@]}"; do
+            if [[ "${ids[$i]}" == "$current" ]]; then
+                selected="$i"
+                break
+            fi
+        done
+        menu_row="$selected"
+        menu 5 "Lock picture" 320 "${labels[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        for i in "${!labels[@]}"; do
+            if [[ "${labels[$i]}" == "$choice" ]]; then
+                "$bin" set "${ids[$i]}"
+                break
+            fi
+        done
+    done
+}
+
+volume_line() {
+    wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true
+}
+
+volume_percent() {
+    awk '{ printf "%d", $2 * 100 }' <<<"$(volume_line)"
+}
+
+volume_muted() {
+    [[ "$(volume_line)" == *MUTED* ]]
+}
+
+volume_label() {
+    if volume_muted; then
+        printf 'Muted'
+    else
+        printf '%s%%' "$(volume_percent)"
+    fi
+}
+
+volume_show() {
+    if [[ -x "${HOME}/.local/bin/volume-osd" ]] && "${HOME}/.local/bin/volume-osd" show; then
+        return 0
+    fi
+    notify Volume "$(volume_label)"
+}
+
+brightness_percent() {
+    local raw field
+    raw="$(brightnessctl -m -c backlight 2>/dev/null || true)"
+    [[ -n "$raw" ]] || return 0
+    IFS=',' read -r _ _ _ field _ <<<"$raw"
+    printf '%s' "${field%%%}"
+}
+
+sway_keys() {
+    cat <<'EOF'
+Super+Return         Foot
+Super+Shift+Return   Firefox
+Super+Shift+B        Firefox
+Super+Shift+F        Files
+Super+Shift+N        Emacs
+Super+Space          Dot menu
+Super+D              Dot menu
+Menu Right, Super+L  Open that menu row
+Menu Left, Super+H   Back one menu level
+Menu Escape          Back one menu level
+Super+Alt+Space      Apps, close if open
+Super+M              Hide the window (scratchpad)
+Super+Q              Close the window
+Super+Shift+Q        Close the window
+Super+T              Float the window
+Super+Shift+Space    Float the window
+Super+Y              Tile or float focus
+Super+A              Parent container
+Super+Shift+Ctrl+A   Agents, then editors
+Super+Ctrl+U         Usage, under the bar
+Super+Shift+Alt+M    Spotify
+Super+F              Fullscreen
+Super+arrows         Move focus
+Super+H/J/K/L        Move focus
+Super+Shift+arrows   Move the window
+Super+Shift+H/J/K/L  Move the window
+Super+B              Split horizontal
+Super+V              Split vertical
+Super+E              Toggle split
+Super+W              Tabbed layout
+Super+S              Stacking layout
+Super+Minus          Show the scratchpad
+Super+Shift+Minus    Send to the scratchpad
+Super+R              Resize
+Super+1 … 0          Workspace
+Super+N              New workspace on the last screen
+Super+Tab            Next workspace
+Super+Shift+Tab      Previous workspace
+Super+Ctrl+Tab       Last workspace
+Super+Page Up        Previous workspace
+Super+Page Down      Next workspace
+Super+Shift+Page Up  Take the window along
+Super+Shift+Page Down Take the window along
+Super+Shift+1 … 0    Move the window there
+Super+Ctrl+L         Lock
+Super+Escape         Exit Sway
+Super+Shift+E        Exit Sway
+Super+Shift+S        Screenshot a region
+Super+Ctrl+T         Next Foot theme
+Super+Ctrl+W         Next background
+Super+Ctrl+Space     Next background
+Ctrl+Alt+Shift+T     Next Foot theme
+Ctrl+Alt+Shift+P     Previous Foot theme
+Ctrl+Alt+Shift+B     Next background
+Super+Shift+C        Reload Sway
+Volume keys          Louder, quieter, mute
+Brightness keys      Brighter, dimmer
+EOF
+}
+
+hypr_keys() {
+    cat <<'EOF'
+Super                Window list
+Super+Return         Foot
+Super+Shift+Return   Firefox
+Super+Shift+B        Firefox
+Super+Shift+F        Files
+Super+Shift+N        Emacs
+Super+Space          Dot menu
+Super+D              Dot menu
+Menu Right, Super+L  Open that menu row
+Menu Left, Super+H   Back one menu level
+Menu Escape          Back one menu level
+Super+Alt+Space      Apps
+Super+Shift+Alt+M    Spotify
+Super+Ctrl+U         Usage, under the bar
+Super+Q              Close the window
+Super+F              Fullscreen
+Super+Alt+F          Full width
+Super+T              Float the window
+Super+M              Hide the window
+Super+S              Show or hide the scratchpad
+Super+arrows         Move focus
+Super+Shift+arrows   Move the window
+Super+minus / equal  Narrow or widen
+Super+Shift+minus / equal Shorter or taller
+Super+K              Key list
+Super+1 … 9          Workspace
+Super+0              Workspace 10
+Super+Tab            Next workspace
+Super+Shift+Tab      Previous workspace
+Super+Ctrl+Tab       Last workspace
+Super+Page Up        Previous workspace
+Super+Page Down      Next workspace
+Super+Shift+Page Up  Take the window along
+Super+Shift+Page Down Take the window along
+Super+Shift+number   Move the window there
+Super+Ctrl+L         Lock
+Super+Escape         Log out
+Super+Shift+E        Log out
+Super+Ctrl+T         Next Foot theme
+Super+Ctrl+W         Next background
+Super+Ctrl+Space     Next background
+Print                Screenshot a region
+Super+Shift+S        Screenshot a region
+Volume keys          Louder, quieter, mute
+Brightness keys      Brighter, dimmer
+EOF
+}
+
+keys_menu() {
+    local rows=() line
+    if [[ "$compositor" == hyprland ]]; then
+        mapfile -t rows < <(hypr_keys)
+    else
+        mapfile -t rows < <(sway_keys)
+    fi
+    if [[ "${1:-}" == --print ]]; then
+        printf '%s\n' "${rows[@]}"
+        return 0
+    fi
+    local count="${#rows[@]}"
+    (( count > 14 )) && count=14
+    while true; do
+        menu "$count" Keys 520 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+    done
+}
+
+volume_menu() {
+    local mute="Mute"
+    while true; do
+        mute="Mute"
+        volume_muted && mute="Unmute"
+        menu 4 "$(volume_label)" 220 Mixer "$mute" Louder Quieter
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        case "$choice" in
+            Mixer)
+                exec 9>&-
+                if [[ -x "${HOME}/.local/bin/volume-mixer" ]]; then
+                    exec "${HOME}/.local/bin/volume-mixer"
+                fi
+                exec env GTK_THEME=DeskPurple pavucontrol
+                ;;
+            Mute|Unmute)
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+                ;;
+            Louder)
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
+                if [[ "$(volume_percent)" == "0" ]]; then
+                    wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%
+                else
+                    wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+                fi
+                ;;
+            Quieter)
+                wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+                ;;
+        esac
+        volume_show
+    done
+}
+
+kbd_node() {
+    local node
+    shopt -s nullglob
+    for node in /sys/class/leds/*kbd_backlight; do
+        if [[ -r "$node/brightness" && -r "$node/max_brightness" ]]; then
+            printf '%s' "$node"
+            return 0
+        fi
+    done
+    return 1
+}
+
+kbd_label() {
+    local level="$1" max="$2"
+    if [[ "$max" == 2 ]]; then
+        case "$level" in
+            0) printf Off ;;
+            1) printf Low ;;
+            2) printf High ;;
+        esac
+        return 0
+    fi
+    if [[ "$level" == 0 ]]; then
+        printf Off
+    else
+        printf '%s' "$level"
+    fi
+}
+
+kbd_set() {
+    local name="$1" level="$2"
+    busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+        org.freedesktop.login1.Session SetBrightness \
+        ssu leds "$name" "$level" >/dev/null
+}
+
+keyboard_menu() {
+    local node name max level i
+    node="$(kbd_node)" || {
+        notify "Key light" "No keyboard backlight"
+        return 0
+    }
+    name="$(basename "$node")"
+    max="$(<"$node/max_brightness")"
+    [[ "$max" =~ ^[0-9]+$ ]] || return 0
+    while true; do
+        level="$(<"$node/brightness")"
+        [[ "$level" =~ ^[0-9]+$ ]] || level=0
+        local rows=()
+        for ((i = 0; i <= max; i++)); do
+            rows+=("$(kbd_label "$i" "$max")")
+        done
+        menu_row="$level"
+        menu "$((max + 1))" "Key light" 260 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        for ((i = 0; i <= max; i++)); do
+            [[ "$choice" == "$(kbd_label "$i" "$max")" ]] || continue
+            kbd_set "$name" "$i" || {
+                notify "Key light" "Could not change the backlight"
+                return 0
+            }
+            break
+        done
+    done
+}
+
+brightness_menu() {
+    [[ -n "$(brightness_percent)" ]] || {
+        notify Brightness "No backlight control"
+        return 0
+    }
+    while true; do
+        menu 2 "$(brightness_percent)%" 220 Brighter Dimmer
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        case "$choice" in
+            Brighter)
+                if [[ -x "${HOME}/.local/bin/brightness-osd" ]]; then
+                    "${HOME}/.local/bin/brightness-osd" up
+                else
+                    brightnessctl -q -c backlight set +5%
+                    notify Brightness "$(brightness_percent)%"
+                fi
+                ;;
+            Dimmer)
+                if [[ -x "${HOME}/.local/bin/brightness-osd" ]]; then
+                    "${HOME}/.local/bin/brightness-osd" down
+                else
+                    brightnessctl -q -c backlight set 5%-
+                    notify Brightness "$(brightness_percent)%"
+                fi
+                ;;
+        esac
+    done
+}
+
+screenshot() {
+    exec 9>&-
+    if [[ "$compositor" == hyprland ]] && command -v hypr-shot >/dev/null 2>&1; then
+        exec hypr-shot
+    fi
+    if command -v grimshot >/dev/null 2>&1; then
+        exec grimshot copy area
+    fi
+    notify Screenshot "grimshot is not installed"
+}
+
+lock_session() {
+    if [[ "$compositor" == sway ]]; then
+        exec 9>&-
+        exec swaylock -f
+    fi
+    loginctl lock-session
+}
+
+confirm_logout() {
+    menu 2 "Log out?" 220 "Log out" Cancel
+    read_choice
+    [[ "$nav" == accept && "$choice" == "Log out" ]] || return 0
+    if [[ "$compositor" == hyprland ]]; then
+        hyprctl dispatch 'hl.dsp.exit()'
+    else
+        swaymsg exit
+    fi
+}
+
+hue() {
+    command -v hypr-hue >/dev/null 2>&1 || return 0
+    exec 9>&-
+    exec hypr-hue
+}
+
+displays_menu() {
+    local bin="${HOME}/.local/bin/sway-displays"
+    local rows=() note count
+    [[ -x "$bin" ]] || return 0
+    while true; do
+        mapfile -t rows < <("$bin" --print)
+        [[ "${#rows[@]}" -gt 0 ]] || return 0
+        count="${#rows[@]}"
+        (( count > 18 )) && count=18
+        menu "$count" Displays 560 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        note=""
+        case "$choice" in
+            "Arrange connected displays"|"Use desk order")
+                note="$("$bin" apply)"
+                ;;
+            Swap\ *)
+                note="$("$bin" swap "$choice")"
+                ;;
+            "New workspace")
+                note="$("$bin" new)"
+                ;;
+            *)
+                continue
+                ;;
+        esac
+        notify Displays "${note:-Arranged}"
+    done
+}
+
+song_label() {
+    local state bin="${HOME}/.local/bin/spotify-now"
+    state="on"
+    if [[ -x "$bin" ]]; then
+        state="$("$bin" shown 2>/dev/null || echo on)"
+    fi
+    if [[ "$state" == off ]]; then
+        printf '%s\n' "Show song"
+    else
+        printf '%s\n' "Hide song"
+    fi
+}
+
+look_rows() {
+    printf '%s\n' "Theme ›" "Background ›" "Lock picture ›" "Text size ›" "Icons ›" "$(song_label)"
+    if [[ "$compositor" == hyprland ]]; then
+        printf '%s\n' Hue
+    fi
+}
+
+desk_rows() {
+    if [[ "$compositor" == sway && -x "${HOME}/.local/bin/sway-displays" ]]; then
+        printf '%s\n' "Displays ›"
+    fi
+    printf '%s\n' "Volume ›" "Brightness ›" "Key light ›"
+}
+
+capture_rows() {
+    printf '%s\n' Screenshot
+    if [[ "$(record_label)" == "Stop recording" ]]; then
+        printf '%s\n' "Stop recording"
+    else
+        printf '%s\n' "Record ›"
+    fi
+}
+
+record_label() {
+    local state
+    state="$(bar_tools record status 2>/dev/null || true)"
+    if [[ "$state" == recording ]]; then
+        printf '%s\n' "Stop recording"
+    else
+        printf '%s\n' Record
+    fi
+}
+
+remind_label() {
+    local count
+    count="$(bar_tools remind status 2>/dev/null || echo 0)"
+    if [[ "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]]; then
+        printf 'Reminders (%s) ›\n' "$count"
+    else
+        printf '%s\n' "Reminders ›"
+    fi
+}
+
+awake_label() {
+    local state
+    state="$(bar_tools awake status 2>/dev/null || true)"
+    if [[ "$state" == on ]]; then
+        printf '%s\n' "Allow idle"
+    else
+        printf '%s\n' "Stay awake"
+    fi
+}
+
+text_size_menu() {
+    local current pt shown=() i selected
+    while true; do
+        current="$(bar_tools text-size 2>/dev/null || echo 9)"
+        TEXT_PT="$current"
+        mapfile -t shown < <(bar_tools text-size stops | awk '{ printf "%s pt\n", $1 }')
+        [[ "${#shown[@]}" -gt 0 ]] || shown=("8 pt" "9 pt" "10 pt" "11 pt" "12 pt" "13 pt" "14 pt")
+        selected=0
+        for i in "${!shown[@]}"; do
+            if [[ "${shown[$i]}" == "${current} pt" ]]; then
+                selected="$i"
+                break
+            fi
+        done
+        menu_row="$selected"
+        menu "${#shown[@]}" "Text size" 200 "${shown[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        pt="${choice% pt}"
+        [[ "$pt" =~ ^[0-9]+$ ]] || continue
+        if ! bar_tools text-size "$pt"; then
+            notify "Text size" "Could not set ${pt} pt"
+            continue
+        fi
+        notify "Text size" "${pt} pt"
+    done
+}
+
+icon_set_menu() {
+    local name shown=() current i
+    while true; do
+        mapfile -t shown < <(bar_tools icon-set names)
+        [[ "${#shown[@]}" -gt 0 ]] || shown=(minimalistic line)
+        current="$(bar_tools icon-set current 2>/dev/null || true)"
+        menu_row=0
+        for i in "${!shown[@]}"; do
+            if [[ "${shown[$i]}" == "$current" ]]; then
+                menu_row="$i"
+                break
+            fi
+        done
+        menu "${#shown[@]}" Icons 220 "${shown[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        name="$choice"
+        [[ -n "$name" ]] || continue
+        if ! bar_tools icon-set "$name"; then
+            notify "Icons" "Could not set ${name}"
+            continue
+        fi
+        notify "Icons" "$name"
+    done
+}
+
+record_menu() {
+    local path rc
+    while true; do
+        menu 2 Record 240 Region "Full screen"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        rc=0
+        case "$choice" in
+            Region)
+                path="$(bar_tools record region 2>&1)" || rc=$?
+                ;;
+            "Full screen")
+                path="$(bar_tools record fullscreen 2>&1)" || rc=$?
+                ;;
+            *)
+                continue
+                ;;
+        esac
+        if [[ "$rc" -eq 0 && -n "$path" ]]; then
+            notify "Recording" "$path"
+        elif [[ "$rc" -ne 0 ]]; then
+            notify "Recording" "${path:-Could not start}"
+        fi
+        exit 0
+    done
+}
+
+ask_line() {
+    local prompt="$1" width="$2"
+    set +e
+    run_rofi -dmenu -p "$prompt" -pid "$pidfile" \
+        "${rofi_color[@]}" \
+        -kb-row-up "Up,Super+k" \
+        -kb-row-down "Down,Super+j" \
+        -kb-cancel "Control+g" \
+        -kb-custom-1 "Left,Super+h" \
+        -kb-custom-2 "Right,Super+l" \
+        -kb-custom-3 "Escape" \
+        -theme-str "window {location: center; anchor: center; width: ${width}px;} listview {lines: 1;}" \
+        >"$choice_file"
+    menu_rc=$?
+    set -e
+    read_choice
+}
+
+remind_new() {
+    local minutes message when
+    while true; do
+        menu 6 Minutes 180 5 10 15 30 45 60
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        [[ "$choice" =~ ^[0-9]+$ ]] || continue
+        minutes="$choice"
+        break
+    done
+    ask_line Reminder 360
+    [[ "$nav" == accept ]] || return 0
+    message="$choice"
+    [[ -n "$message" ]] || return 0
+    if when="$(bar_tools remind add "$minutes" "$message")"; then
+        notify "Reminder" "At ${when}"
+    else
+        notify "Reminder" "Could not set it"
+    fi
+}
+
+remind_menu() {
+    local rows=() lines
+    while true; do
+        mapfile -t rows < <(bar_tools remind rows)
+        if [[ "${#rows[@]}" -eq 0 ]]; then
+            rows=("New reminder")
+        fi
+        lines="${#rows[@]}"
+        ((lines > 12)) && lines=12
+        menu "$lines" Reminders 460 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        case "$choice" in
+            "New reminder") remind_new ;;
+            "Clear all")
+                bar_tools remind clear
+                notify "Reminders" "Cleared"
+                ;;
+            *)
+                bar_tools remind cancel "$choice"
+                ;;
+        esac
+    done
+}
+
+main_rows() {
+    printf '%s\n' \
+        Apps Term Emacs Web Files \
+        "Look ›" "Desk ›" "Capture ›" "Session ›"
+}
+
+session_rows() {
+    printf '%s\n' "Keys ›" "$(awake_label)" "$(remind_label)" Lock Suspend "Log out"
+}
+
+look_menu() {
+    local rows=() state
+    while true; do
+        mapfile -t rows < <(look_rows)
+        menu "${#rows[@]}" Look 260 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        case "$choice" in
+            Theme) choose_theme ;;
+            Background) choose_background ;;
+            "Lock picture") choose_lock ;;
+            "Text size") text_size_menu ;;
+            Icons) icon_set_menu ;;
+            Hue)
+                [[ "$nav" == accept ]] || continue
+                hue
+                ;;
+            "Hide song" | "Show song")
+                [[ "$nav" == accept ]] || continue
+                state="$("${HOME}/.local/bin/spotify-now" toggle 2>/dev/null || true)"
+                if [[ "$state" == off ]]; then
+                    notify "Song" "Hidden"
+                else
+                    notify "Song" "On the bar"
+                fi
+                ;;
+        esac
+    done
+}
+
+desk_menu() {
+    local rows=()
+    while true; do
+        mapfile -t rows < <(desk_rows)
+        menu "${#rows[@]}" Desk 240 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        case "$choice" in
+            Displays) displays_menu ;;
+            Volume) volume_menu ;;
+            Brightness) brightness_menu ;;
+            "Key light") keyboard_menu ;;
+        esac
+    done
+}
+
+capture_menu() {
+    local rows=() path
+    while true; do
+        mapfile -t rows < <(capture_rows)
+        menu "${#rows[@]}" Capture 240 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        case "$choice" in
+            Screenshot)
+                [[ "$nav" == accept ]] || continue
+                screenshot
+                ;;
+            Record) record_menu ;;
+            "Stop recording")
+                [[ "$nav" == accept ]] || continue
+                path="$(bar_tools record stop || true)"
+                notify "Recording" "${path:-Stopped}"
+                ;;
+        esac
+    done
+}
+
+power_menu() {
+    local current id
+    while true; do
+        current="$(bar_tools power status 2>/dev/null || true)"
+        case "$current" in
+            power-saver) menu_row=0 ;;
+            performance) menu_row=2 ;;
+            *) menu_row=1 ;;
+        esac
+        menu 3 Power 260 "Power saver" Balanced "High performance"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        id=""
+        case "$choice" in
+            "Power saver") id=power-saver ;;
+            Balanced) id=balanced ;;
+            "High performance") id=performance ;;
+            *) continue ;;
+        esac
+        if bar_tools power set "$id" >/dev/null; then
+            notify Power "$choice"
+        else
+            notify Power "Could not set ${choice}"
+        fi
+        return 0
+    done
+}
+
+session_menu() {
+    local rows=() state
+    while true; do
+        mapfile -t rows < <(session_rows)
+        menu "${#rows[@]}" Session 240 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        case "$choice" in
+            Keys) keys_menu ;;
+            Reminders | Reminders\ *) remind_menu ;;
+            Lock)
+                [[ "$nav" == accept ]] || continue
+                lock_session
+                ;;
+            Suspend)
+                [[ "$nav" == accept ]] || continue
+                systemctl suspend
+                ;;
+            "Log out")
+                [[ "$nav" == accept ]] || continue
+                confirm_logout
+                ;;
+            "Stay awake" | "Allow idle")
+                [[ "$nav" == accept ]] || continue
+                state="$(bar_tools awake toggle || true)"
+                if [[ "$state" == on ]]; then
+                    notify "Stay awake" "Idle is held"
+                else
+                    notify "Stay awake" "Idle can lock again"
+                fi
+                ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    --print)
+        main_rows
+        exit 0
+        ;;
+    --print-look)
+        look_rows
+        exit 0
+        ;;
+    --print-desk)
+        desk_rows
+        exit 0
+        ;;
+    --print-keys)
+        keys_menu --print
+        exit 0
+        ;;
+    power)
+        # A second click, or a click while another menu is open, closes it.
+        if pgrep -x rofi >/dev/null 2>&1; then
+            pkill -x rofi || true
+            exit 0
+        fi
+        power_menu
+        exit 0
+        ;;
+    theme)
+        # Themes live under Look. This still opens that list on its own.
+        if pgrep -x rofi >/dev/null 2>&1; then
+            pkill -x rofi || true
+            exit 0
+        fi
+        choose_theme
+        exit 0
+        ;;
+    --apps)
+        # Super+Alt+Space opens the app list. The same key while any rofi menu
+        # is up, including this list, closes it.
+        if pgrep -x rofi >/dev/null 2>&1; then
+            pkill -x rofi || true
+            exit 0
+        fi
+        run_rofi -terminal foot -show combi -combi-modes drun#run -modes combi "${rofi_color[@]}"
+        exit $?
+        ;;
+esac
+
+# Check the chord before taking the lock, so Super+number does not close
+# a menu that is already open.
+if super_is_chord "${1:-}"; then
+    exit 0
+fi
+
+exec 9>"$lock"
+if ! flock -n 9; then
+    close_menu
+    exit 0
+fi
+
+while true; do
+    mapfile -t rows < <(main_rows)
+    menu "${#rows[@]}" "" 280 "${rows[@]}"
+    read_choice
+    [[ "$nav" == back ]] && exit 0
+    case "$choice" in
+        Look) look_menu ;;
+        Desk) desk_menu ;;
+        Capture) capture_menu ;;
+        Session) session_menu ;;
+        *)
+            [[ "$nav" == accept ]] || continue
+            case "$choice" in
+                Apps) exec 9>&-; run_rofi -show combi -combi-modes drun#run -modes combi "${rofi_color[@]}"; exit $? ;;
+                Term) exec 9>&-; exec foot ;;
+                Emacs)
+                    exec 9>&-
+                    if [[ -x "${HOME}/.local/bin/emacs-launch" ]]; then
+                        exec "${HOME}/.local/bin/emacs-launch"
+                    fi
+                    exec emacs
+                    ;;
+                Web) exec 9>&-; exec firefox ;;
+                Files) exec 9>&-; exec sh -c 'command -v nautilus >/dev/null && exec nautilus; exec thunar' ;;
+            esac
+            ;;
+    esac
+done

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Usage strip under the bar.
+#
+# A second waybar, overlaid just below the main bar. It does not take
+# space from windows, and it does not take clicks. The chip toggles it.
+# Core and GPU polls live in that bar, so they run only while it is open.
+set -euo pipefail
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+cfg="${config_home}/waybar/usage.jsonc"
+style="${config_home}/waybar/usage.css"
+
+usage_pids() {
+    local pid cmd
+    local pids=""
+    pids="$(pgrep -x waybar || true)"
+    [[ -n "$pids" ]] || return 0
+    for pid in $pids; do
+        cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+        case "$cmd" in
+            "waybar -b usage "*|"waybar -b usage")
+                printf '%s\n' "$pid"
+                ;;
+        esac
+    done
+}
+
+stop_bar() {
+    local pid
+    while read -r pid; do
+        [[ -n "$pid" ]] || continue
+        kill "$pid" 2>/dev/null || true
+    done < <(usage_pids)
+}
+
+start_bar() {
+    local cmd sock
+    cmd="waybar -b usage -c ${cfg} -s ${style}"
+    if [[ -n "${SWAYSOCK:-}" ]]; then
+        swaymsg exec "$cmd" >/dev/null
+        return
+    fi
+    sock="$(ls "/run/user/$(id -u)/sway-ipc."*.sock 2>/dev/null | head -1 || true)"
+    if [[ -n "$sock" ]]; then
+        SWAYSOCK="$sock" swaymsg exec "$cmd" >/dev/null
+        return
+    fi
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+        hyprctl dispatch exec "$cmd" >/dev/null
+        return
+    fi
+    waybar -b usage -c "$cfg" -s "$style" >/dev/null 2>&1 &
+    disown || true
+}
+
+case "${1:-toggle}" in
+    status)
+        if [[ -n "$(usage_pids)" ]]; then
+            printf '%s\n' '{"text":" ","class":"on","tooltip":"Usage"}'
+        else
+            printf '%s\n' '{"text":" ","class":"off","tooltip":"Usage"}'
+        fi
+        ;;
+    stop)
+        stop_bar
+        ;;
+    start)
+        [[ -z "$(usage_pids)" ]] && start_bar
+        ;;
+    toggle)
+        if [[ -n "$(usage_pids)" ]]; then
+            stop_bar
+        else
+            start_bar
+        fi
+        ;;
+    *)
+        echo "usage: usage-bar toggle|start|stop|status" >&2
+        exit 2
+        ;;
+esac
