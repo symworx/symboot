@@ -760,6 +760,7 @@ mod script_tests {
             .env("HOME", dir.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .env("OLLAMA_BIN", dir.join("bin/ollama"))
+            .env("OLLAMA_CONTAINERENV", dir.join("no-containerenv"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -772,10 +773,37 @@ mod script_tests {
         assert!(body.contains("No install selected."));
         assert!(!body.contains("would install"));
 
-        let output = run("tools/install-ollama.sh", &dir, &["--yes", "--dry-run"]);
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-ollama.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("OLLAMA_BIN", dir.join("bin/ollama"))
+            .env("OLLAMA_CONTAINERENV", dir.join("no-containerenv"))
+            .output()
+            .unwrap();
         let body = text(&output);
         assert!(output.status.success(), "{body}");
         assert!(body.contains("would install the latest Ollama release"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ollama_refuses_to_run_inside_a_toolbox() {
+        let dir = scratch();
+        let marker = dir.join("containerenv");
+        fs::write(&marker, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-ollama.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("OLLAMA_BIN", dir.join("bin/ollama"))
+            .env("OLLAMA_CONTAINERENV", &marker)
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body.contains("Inside a toolbox. Install Ollama on the host."));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1167,10 +1195,10 @@ try:
             },
         ]
     )
-    expect("Symserve" in labels and "Emacs" in labels, "headings")
-    expect(labels.index("Symserve") < labels.index("Emacs"), "symserve before editors")
-    expect(targets[labels.index("Symserve")] is None, "heading is not a window")
-    body = labels[labels.index("Symserve") + 1]
+    expect("SymServe" in labels and "Emacs" in labels, "headings")
+    expect(labels.index("SymServe") < labels.index("Emacs"), "symserve before editors")
+    expect(targets[labels.index("SymServe")] is None, "heading is not a window")
+    body = labels[labels.index("SymServe") + 1]
     expect("symserve" in body and "symserve tui" in body, body)
     expect("grok" in labels[0], labels[0])
     agent_only, _targets = mod.format_rows(
@@ -1185,7 +1213,7 @@ try:
             }
         ]
     )
-    expect("Symserve" not in agent_only, "no empty heading")
+    expect("SymServe" not in agent_only, "no empty heading")
     os.environ["PATH"] = "/usr/bin:/bin"
     expect(not mod.symserve_installed(), "removed from PATH")
     stale = set()

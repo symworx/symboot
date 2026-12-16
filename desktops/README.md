@@ -42,7 +42,7 @@ closes the menu. App launches match Omarchy: Super+Return starts Foot,
 Super+Shift+B opens Firefox, Super+Shift+F opens files, and Super+Shift+N
 opens Emacs. The current track sits to the right of the clock, and Look
 can hide that title. The block robot opens the agent list. When `symserve`
-is on PATH, that list adds a Symserve section for windows running it.
+is on PATH, that list adds a SymServe section for windows running it.
 Look sets the
 text size (10 pt, then 9, 11, 12, 14, or 16). Capture starts a recording.
 Session holds a reminder or stay awake. The bar leaves a mark while a

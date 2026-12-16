@@ -6,7 +6,7 @@ to that window. Each row starts with its menu number, so typing the
 number and Enter jumps there too.
 Agent rows come first and follow the tiles: workspace, then left to
 right or top to bottom, then the tmux window number. When `symserve` is
-on PATH, windows running it follow under a Symserve heading. Emacs,
+on PATH, windows running it follow under a SymServe heading. Emacs,
 Neovim, and VS Code windows follow in that order, each under a plain
 left-aligned name. The heading is not a window. Enter on a row only
 focuses it. Nothing here starts a program or talks to an editor. The
