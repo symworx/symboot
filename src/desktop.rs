@@ -356,6 +356,8 @@ mod tests {
         assert!(launch.contains("Super+Shift+N"));
         assert!(launch.contains("Super+Return"));
         assert!(launch.contains("Look ›"));
+        assert!(launch.contains("-kb-move-char-back \"Control+b\""));
+        assert!(launch.contains("-kb-custom-1 \"Left,Super+h\""));
         assert!(launch.contains("Capture ›"));
         assert!(launch.contains("kb-custom-2 \"Right,Super+l\""));
         assert!(launch.contains("kb-custom-3 \"Escape\""));
@@ -378,8 +380,11 @@ mod tests {
         assert!(emacs_conf.contains("$mod+Shift+n exec ~/.local/bin/emacs-launch"));
         let menu_conf = fs::read_to_string(root.join("desktops/sway/config.d/menu.conf")).unwrap();
         assert!(menu_conf.contains("$mod+d exec ~/.local/bin/waybar-launch"));
+        assert!(menu_conf.contains("$mod+Ctrl+d exec ~/.local/bin/waybar-launch do"));
         assert!(menu_conf.contains("$mod+Mod1+space exec ~/.local/bin/waybar-launch --apps"));
+        assert!(menu_conf.contains("--no-repeat $mod+space exec ~/.local/bin/waybar-launch"));
         assert!(menu_conf.contains("$mod+space exec ~/.local/bin/waybar-launch"));
+        assert!(launch.contains("Rofi already running"));
         assert!(!menu_conf.contains("unbindsym $mod+d"));
         assert!(launch.contains("Super+D              Dot menu"));
         let shared = fs::read_to_string(root.join("desktops/sway/config.d/shared.conf")).unwrap();
@@ -388,9 +393,12 @@ mod tests {
         assert!(lua.contains("mainMod .. \" + Return\""));
         assert!(!lua.contains("mainMod .. \" + SHIFT + M\""));
         assert!(lua.contains("mainMod .. \" + D\""));
+        assert!(lua.contains("waybar-launch do"));
+        assert!(keys.contains("Super+Ctrl+D"));
         assert!(lua.contains("ALT + space"));
         let readme = fs::read_to_string(root.join("desktops/README.md")).unwrap();
         assert!(readme.contains("| Super+D | Dot menu"));
+        assert!(readme.contains("| Super+Ctrl+D | Do list"));
         let sway_toml = fs::read_to_string(root.join("desktops/sway.toml")).unwrap();
         let hypr_toml = fs::read_to_string(root.join("desktops/hyprland.toml")).unwrap();
         assert!(sway_toml.contains(".local/bin/spotify-now"));

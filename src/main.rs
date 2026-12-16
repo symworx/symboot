@@ -1248,4 +1248,144 @@ finally:
         assert!(output.status.success(), "{body}");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn run_bar(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        Command::new("bash")
+            .arg(repo().join("desktops/waybar/bin/bar-tools"))
+            .args(args)
+            .env("HOME", dir.join("home"))
+            .env("XDG_RUNTIME_DIR", dir.join("run"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("GH_LOG", dir.join("gh.log"))
+            .output()
+            .unwrap()
+    }
+
+    fn write_gh(dir: &std::path::Path, script: &str) {
+        let path = dir.join("bin/gh");
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(&path, script).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[test]
+    fn todo_list_adds_marks_done_and_restores() {
+        let dir = scratch();
+        let added = run_bar(&dir, &["todo", "add", "write the notes"]);
+        assert!(added.status.success(), "{}", text(&added));
+        let second = run_bar(&dir, &["todo", "add", "order coffee"]);
+        assert!(second.status.success(), "{}", text(&second));
+        let empty = run_bar(&dir, &["todo", "add", "   "]);
+        assert!(!empty.status.success(), "{}", text(&empty));
+        assert!(text(&empty).contains("empty item"));
+
+        let rows = run_bar(&dir, &["todo", "rows"]);
+        let body = text(&rows);
+        assert!(rows.status.success(), "{body}");
+        let new_at = body.find("New\n").unwrap();
+        let notes_at = body.find("write the notes\n").unwrap();
+        let coffee_at = body.find("order coffee\n").unwrap();
+        let issues_at = body.find("Issues ›\n").unwrap();
+        assert!(new_at < notes_at && notes_at < coffee_at && coffee_at < issues_at);
+        assert!(!body.contains("Done ("));
+
+        let status = run_bar(&dir, &["todo", "status"]);
+        assert_eq!(text(&status).trim(), "2");
+        let missing = run_bar(&dir, &["todo", "done", "not there"]);
+        assert!(!missing.status.success());
+        assert!(text(&missing).contains("not in the list"));
+
+        let done = run_bar(&dir, &["todo", "done", "write the notes"]);
+        assert!(done.status.success(), "{}", text(&done));
+        let after = text(&run_bar(&dir, &["todo", "rows"]));
+        assert!(after.contains("order coffee\n"));
+        assert!(after.contains("Done (1) ›"));
+        assert!(!after.contains("write the notes\n"));
+        assert_eq!(text(&run_bar(&dir, &["todo", "status"])).trim(), "1");
+        assert_eq!(text(&run_bar(&dir, &["todo", "done-rows"])).trim(), "write the notes");
+
+        let undone = run_bar(&dir, &["todo", "undo", "write the notes"]);
+        assert!(undone.status.success(), "{}", text(&undone));
+        assert_eq!(text(&run_bar(&dir, &["todo", "status"])).trim(), "2");
+        let stored = fs::read_to_string(dir.join("home/.config/desktop/todos")).unwrap();
+        assert!(stored.contains("write the notes\n"));
+        assert!(!stored.contains("x write the notes"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn todo_issues_default_to_the_assignee_and_drop_pull_requests() {
+        let dir = scratch();
+        write_gh(
+            &dir,
+            r#"#!/bin/sh
+printf '%s\n' "$*" > "$GH_LOG"
+cat <<'EOF'
+[{"number":7,"title":"Ship the list","url":"https://github.com/symworx/symboot/issues/7","repository":{"nameWithOwner":"symworx/symboot"},"isPullRequest":false},{"number":8,"title":"Not an issue","url":"https://github.com/symworx/symboot/pull/8","repository":{"nameWithOwner":"symworx/symboot"},"isPullRequest":true}]
+EOF
+"#,
+        );
+        let refreshed = run_bar(&dir, &["todo", "refresh"]);
+        let body = text(&refreshed);
+        assert!(refreshed.status.success(), "{body}");
+        assert_eq!(body.trim(), "1 open");
+        let log = fs::read_to_string(dir.join("gh.log")).unwrap();
+        assert!(log.contains("--assignee=@me"));
+        assert!(log.contains("--include-prs=false"));
+        assert!(!log.contains("--repo"));
+        let rows = text(&run_bar(&dir, &["todo", "rows"]));
+        assert!(rows.contains("Issues (1) ›"));
+        let issues = text(&run_bar(&dir, &["todo", "issue-rows"]));
+        assert!(issues.starts_with("Refresh\n"));
+        assert!(issues.contains("symworx/symboot #7 Ship the list"));
+        assert!(!issues.contains("Not an issue"));
+        let url = text(&run_bar(&dir, &["todo", "open", "symworx/symboot #7 Ship the list"]));
+        assert_eq!(url.trim(), "https://github.com/symworx/symboot/issues/7");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn todo_watch_file_selects_repos_and_a_failed_refresh_keeps_the_cache() {
+        let dir = scratch();
+        fs::create_dir_all(dir.join("home/.config/desktop")).unwrap();
+        fs::write(
+            dir.join("home/.config/desktop/issues.watch"),
+            "# notes\nnot a repo\nsymworx/symboot\nntberry/sysmgmt\n",
+        )
+        .unwrap();
+        write_gh(
+            &dir,
+            r#"#!/bin/sh
+printf '%s\n' "$*" > "$GH_LOG"
+printf '%s\n' '[]'
+"#,
+        );
+        let refreshed = run_bar(&dir, &["todo", "refresh"]);
+        let body = text(&refreshed);
+        assert!(refreshed.status.success(), "{body}");
+        assert!(String::from_utf8_lossy(&refreshed.stderr).contains("skipping not a repo"));
+        assert_eq!(String::from_utf8_lossy(&refreshed.stdout).trim(), "0 open");
+        let log = fs::read_to_string(dir.join("gh.log")).unwrap();
+        assert!(log.contains("repo:symworx/symboot OR repo:ntberry/sysmgmt"));
+        assert!(!log.contains("--assignee=@me"));
+
+        let cache = dir.join("cache/waybar/issues.tsv");
+        fs::write(
+            &cache,
+            "symworx/symboot #3 Keep\thttps://github.com/symworx/symboot/issues/3\n",
+        )
+        .unwrap();
+        write_gh(&dir, "#!/bin/sh\necho auth failed >&2\nexit 1\n");
+        let failed = run_bar(&dir, &["todo", "refresh"]);
+        assert!(!failed.status.success(), "{}", text(&failed));
+        assert!(text(&failed).contains("auth failed"));
+        let kept = fs::read_to_string(&cache).unwrap();
+        assert!(kept.contains("symworx/symboot #3 Keep"));
+        assert!(text(&run_bar(&dir, &["todo", "rows"])).contains("Issues (1) ›"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
