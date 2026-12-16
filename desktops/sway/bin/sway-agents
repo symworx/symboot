@@ -775,7 +775,7 @@ def paint_row(number, row, keep, widths):
 
 
 SECTIONS = (
-    ("symserve", "Symserve"),
+    ("symserve", "SymServe"),
     ("emacs", "Emacs"),
     ("neovim", "Neovim"),
     ("vscode", "VS Code"),
