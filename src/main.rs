@@ -1255,6 +1255,7 @@ finally:
             .arg(repo().join("desktops/waybar/bin/bar-tools"))
             .args(args)
             .env("HOME", dir.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
             .env("XDG_RUNTIME_DIR", dir.join("run"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
