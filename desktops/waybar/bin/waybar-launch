@@ -369,7 +369,7 @@ Super+T              Float the window
 Super+Shift+Space    Float the window
 Super+Y              Tile or float focus
 Super+A              Parent container
-Super+Shift+Ctrl+A   Agents, then editors
+Super+Shift+Ctrl+A   Agents, symserve, editors
 Super+Ctrl+U         Usage, under the bar
 Super+Shift+Alt+M    Spotify
 Super+F              Fullscreen

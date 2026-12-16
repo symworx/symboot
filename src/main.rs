@@ -1049,4 +1049,175 @@ mod script_tests {
         assert!(body.contains("--only applies to coreos and server"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    const AGENT_MENU_CHECK: &str = r#"
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import time
+
+path = os.environ["SYMBBOOT_AGENTS"]
+loader = importlib.machinery.SourceFileLoader("sway_agents", path)
+spec = importlib.util.spec_from_loader("sway_agents", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+def expect(cond, message):
+    if not cond:
+        raise SystemExit(message)
+
+expect(mod.symserve_installed(), "symserve should be on PATH")
+expect(mod.argv_is_symserve(["/venv/bin/python", "/home/me/.local/bin/symserve", "tui"]), "script argv")
+expect(mod.argv_is_symserve(["symserve-tui"]), "hyphenated argv0")
+expect(mod.argv_is_symserve(["python3", "-m", "symserve.tui.app"]), "python -m")
+expect(mod.argv_is_symserve(["/usr/bin/env", "python3", "/tmp/bin/symserve", "talk"]), "env shebang")
+expect(not mod.argv_is_symserve(["nvim", "/worx/symworx/symserve/src/app.py"]), "editor file")
+expect(not mod.argv_is_symserve(["git", "-C", "/worx/symworx/symserve", "status"]), "git -C")
+expect(not mod.is_symserve_basename("symserveance"), "longer word")
+expect(not mod.is_symserve_basename("python"), "python")
+
+checkout = os.path.join(os.environ["CHECK_DIR"], "symserve")
+os.makedirs(checkout, exist_ok=True)
+expect(not mod.argv_is_symserve(["python3", checkout]), "checkout directory")
+
+script = os.path.join(os.environ["CHECK_DIR"], "bin", "symserve")
+holder = subprocess.Popen([script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+other = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    seen = False
+    for _ in range(50):
+        if holder.poll() is not None:
+            raise SystemExit(f"symserve helper exited {holder.returncode}")
+        if mod.pid_is_symserve(holder.pid):
+            seen = True
+            break
+        time.sleep(0.02)
+    expect(seen, "running symserve script")
+    time.sleep(0.05)
+    expect(mod.pid_is_symserve(holder.pid), "symserve cmdline settled")
+    expect(not mod.pid_is_symserve(other.pid), "sleep is not symserve")
+    window = {
+        "id": 7,
+        "pid": holder.pid,
+        "app": "foot",
+        "name": "symserve tui",
+        "workspace": "2",
+        "focused": True,
+        "order": 3,
+        "parent_layout": "splith",
+        "sibling_index": 1,
+        "sibling_count": 2,
+        "pids": {holder.pid},
+    }
+    used = set()
+    found = mod.symserve_entries([window], [], [], [], used)
+    expect(len(found) == 1, "one symserve window")
+    expect(found[0]["section"] == "symserve", "section")
+    expect(found[0]["id"] == 7, "window id")
+    expect(found[0]["spot"] == "right", "split position")
+    expect(7 in used, "claimed so editors do not repeat it")
+    ignored = {
+        "id": 8,
+        "pid": other.pid,
+        "app": "foot",
+        "name": "shell",
+        "workspace": "1",
+        "focused": False,
+        "order": 1,
+        "parent_layout": "none",
+        "sibling_index": 0,
+        "sibling_count": 1,
+        "pids": {other.pid},
+    }
+    expect(mod.symserve_entries([ignored], [], [], [], set()) == [], "sleep window")
+    slot = {
+        "session": "af-demo",
+        "index": 1,
+        "name": "talk",
+        "agents": [],
+        "paths": [],
+        "symserve": True,
+        "symserve_at": (0, 0),
+    }
+    detached = mod.symserve_entries([], [slot], [], [], set())
+    expect(len(detached) == 1 and detached[0]["id"] is None, "detached tmux session")
+    expect(detached[0]["tmux"]["session"] == "af-demo", "tmux target")
+    slot["agents"] = ["grok"]
+    expect(mod.symserve_entries([], [slot], [], [], set()) == [], "agent row keeps the window")
+    labels, targets = mod.format_rows(
+        [
+            {
+                "agents": ["grok"],
+                "name": "grok here",
+                "workspace": "1",
+                "focused": False,
+                "spot": "",
+                "place": "",
+            },
+            found[0],
+            {
+                "agents": [],
+                "name": "init.el",
+                "workspace": "3",
+                "focused": False,
+                "spot": "",
+                "place": "",
+                "section": "emacs",
+            },
+        ]
+    )
+    expect("Symserve" in labels and "Emacs" in labels, "headings")
+    expect(labels.index("Symserve") < labels.index("Emacs"), "symserve before editors")
+    expect(targets[labels.index("Symserve")] is None, "heading is not a window")
+    body = labels[labels.index("Symserve") + 1]
+    expect("symserve" in body and "symserve tui" in body, body)
+    expect("grok" in labels[0], labels[0])
+    agent_only, _targets = mod.format_rows(
+        [
+            {
+                "agents": ["grok"],
+                "name": "grok here",
+                "workspace": "1",
+                "focused": False,
+                "spot": "",
+                "place": "",
+            }
+        ]
+    )
+    expect("Symserve" not in agent_only, "no empty heading")
+    os.environ["PATH"] = "/usr/bin:/bin"
+    expect(not mod.symserve_installed(), "removed from PATH")
+    stale = set()
+    expect(mod.symserve_entries([window], [slot], [], [], stale) == [], "hidden when not installed")
+    expect(stale == set(), "does not claim windows when symserve is absent")
+finally:
+    holder.terminate()
+    other.terminate()
+    holder.wait(timeout=5)
+    other.wait(timeout=5)
+"#;
+
+    #[test]
+    fn agent_menu_lists_symserve_windows_only_when_installed() {
+        let dir = scratch();
+        let symserve = dir.join("bin/symserve");
+        fs::write(&symserve, "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n").unwrap();
+        let mut perms = fs::metadata(&symserve).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&symserve, perms).unwrap();
+        let check = dir.join("check_agents.py");
+        fs::write(&check, AGENT_MENU_CHECK).unwrap();
+        let output = Command::new("python3")
+            .arg(&check)
+            .env("HOME", dir.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("SYMBBOOT_AGENTS", repo().join("desktops/sway/bin/sway-agents"))
+            .env("CHECK_DIR", &dir)
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
