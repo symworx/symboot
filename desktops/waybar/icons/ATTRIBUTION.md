@@ -149,8 +149,9 @@ this directory and is not shown.
 
 ## bluetooth.svg
 
-The Bluetooth rune, drawn for this bar. Hagall and Bjarkan, stroked in
-the bar text color. It is not a copied icon path.
+The Bluetooth rune, drawn for this bar. Hagall and Bjarkan, filled on
+the 16px grid in the bar text color so the edges stay hard at the bar's
+size. It is not a copied icon path.
 The bar draws it dim while the radio is off and full strength while the
 radio is on.
 

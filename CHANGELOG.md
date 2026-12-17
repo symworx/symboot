@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The Bluetooth mark in the bar is drawn on the 16px grid, so its edges stay hard.
+
 ### Added
 
 - The dot menu has a Do list. Super+Ctrl+G opens it. Items live in `~/.config/desktop/todos`. Issues reads GitHub through `gh`, from `~/.config/desktop/issues.watch` or from the open issues assigned to you.
