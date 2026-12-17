@@ -10,7 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- The dot menu has a Do list. Super+Ctrl+D opens it. Items live in `~/.config/desktop/todos`. Issues reads GitHub through `gh`, from `~/.config/desktop/issues.watch` or from the open issues assigned to you.
+- The dot menu has a Do list. Super+Ctrl+G opens it. Items live in `~/.config/desktop/todos`. Issues reads GitHub through `gh`, from `~/.config/desktop/issues.watch` or from the open issues assigned to you.
 - The Sway agent list adds a symserve section for windows running `symserve`, when that command is on PATH.
 - `systools` installs `neovim`. `nvim` inside the toolbox reads `~/.config/nvim` from the mounted home. It is not a host wrapper.
 
