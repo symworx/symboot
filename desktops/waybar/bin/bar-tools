@@ -5,6 +5,8 @@
 # Icon pictures are drawn for 9 pt and scale with that number. A Foot font
 # that already has :size= wins when no size has been saved.
 # A recording uses wf-recorder. A reminder is a user systemd timer.
+# The Do list is one line per item in ~/.config/desktop/todos. A line that
+# starts with "x " is done. Issues are a cached gh search in the user cache.
 # Stay awake holds logind idle and the desktop portal's idle inhibit.
 set -euo pipefail
 
@@ -18,6 +20,9 @@ icon_sets_dir="$config_home/waybar/icon-sets"
 icon_dir="$config_home/waybar/icons"
 remind_dir="$runtime/reminders"
 remind_map="$runtime/remind.map"
+todo_file="$config_home/desktop/todos"
+watch_file="$config_home/desktop/issues.watch"
+issue_cache="${XDG_CACHE_HOME:-$HOME/.cache}/waybar/issues.tsv"
 record_pid="$runtime/record.pid"
 record_path="$runtime/record.path"
 record_log="$runtime/record.log"
@@ -548,6 +553,230 @@ remind_cancel() {
     done <"$remind_map"
 }
 
+todo_trim() {
+    local text="$1"
+    text="${text//$'\t'/ }"
+    text="${text//$'\n'/ }"
+    text="${text#"${text%%[![:space:]]*}"}"
+    text="${text%"${text##*[![:space:]]}"}"
+    printf '%s' "${text:0:200}"
+}
+
+todo_each() {
+    local line
+    [[ -f "$todo_file" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line"
+    done <"$todo_file"
+}
+
+todo_open_lines() {
+    local line
+    while IFS= read -r line; do
+        line="$(todo_trim "$line")"
+        [[ -n "$line" ]] || continue
+        [[ "$line" == x\ * ]] && continue
+        printf '%s\n' "$line"
+    done < <(todo_each)
+}
+
+todo_done_lines() {
+    local line
+    while IFS= read -r line; do
+        line="$(todo_trim "$line")"
+        [[ "$line" == x\ * ]] || continue
+        printf '%s\n' "${line#x }"
+    done < <(todo_each)
+}
+
+todo_status() {
+    todo_open_lines | wc -l | awk '{ print $1 }'
+}
+
+todo_rows() {
+    local done issues
+    printf '%s\n' New
+    todo_open_lines
+    done="$(todo_done_lines | wc -l | awk '{ print $1 }')"
+    if [[ "$done" =~ ^[0-9]+$ && "$done" -gt 0 ]]; then
+        printf 'Done (%s) ›\n' "$done"
+    fi
+    issues="$(todo_issue_count)"
+    if [[ "$issues" =~ ^[0-9]+$ && "$issues" -gt 0 ]]; then
+        printf 'Issues (%s) ›\n' "$issues"
+    else
+        printf '%s\n' "Issues ›"
+    fi
+}
+
+todo_add() {
+    local message
+    message="$(todo_trim "$*")"
+    [[ "$message" == x\ * ]] && message="$(todo_trim "${message#x }")"
+    if [[ -z "$message" ]]; then
+        echo "empty item" >&2
+        return 1
+    fi
+    mkdir -p "$(dirname "$todo_file")"
+    printf '%s\n' "$message" >>"$todo_file"
+    printf '%s\n' "$message"
+}
+
+todo_mark() {
+    local mode="$1" want="$2" line trimmed found=0 tmp
+    want="$(todo_trim "$want")"
+    [[ -n "$want" && -f "$todo_file" ]] || {
+        echo "not in the list" >&2
+        return 1
+    }
+    tmp="$(mktemp)"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        trimmed="$(todo_trim "$line")"
+        if [[ "$found" -eq 0 && "$mode" == done && "$trimmed" == "$want" ]]; then
+            printf 'x %s\n' "$want" >>"$tmp"
+            found=1
+            continue
+        fi
+        if [[ "$found" -eq 0 && "$mode" == undo && "$trimmed" == "x $want" ]]; then
+            printf '%s\n' "$want" >>"$tmp"
+            found=1
+            continue
+        fi
+        printf '%s\n' "$line" >>"$tmp"
+    done <"$todo_file"
+    if [[ "$found" -eq 0 ]]; then
+        rm -f "$tmp"
+        echo "not in the list" >&2
+        return 1
+    fi
+    mv "$tmp" "$todo_file"
+}
+
+todo_issue_count() {
+    if [[ ! -s "$issue_cache" ]]; then
+        printf '0\n'
+        return 0
+    fi
+    awk -F '\t' 'NF >= 2 { n++ } END { print n + 0 }' "$issue_cache"
+}
+
+todo_issue_rows() {
+    local label url
+    printf '%s\n' Refresh
+    [[ -f "$issue_cache" ]] || return 0
+    while IFS=$'\t' read -r label url || [[ -n "$label" ]]; do
+        [[ -n "$label" && -n "$url" ]] || continue
+        printf '%s\n' "$label"
+    done <"$issue_cache"
+}
+
+todo_issue_open() {
+    local want="$1" label url
+    [[ -n "$want" && -f "$issue_cache" ]] || return 1
+    while IFS=$'\t' read -r label url || [[ -n "$label" ]]; do
+        if [[ "$label" == "$want" ]]; then
+            printf '%s\n' "$url"
+            return 0
+        fi
+    done <"$issue_cache"
+    return 1
+}
+
+run_gh() {
+    if command -v gh >/dev/null 2>&1; then
+        command gh "$@"
+        return
+    fi
+    if command -v toolbox >/dev/null 2>&1; then
+        toolbox run --container systools gh "$@"
+        return
+    fi
+    echo "gh is not installed" >&2
+    return 127
+}
+
+todo_refresh() {
+    local line json tmp raw count repo
+    local -a query=()
+    local -a args
+    if [[ -f "$watch_file" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%%#*}"
+            line="$(todo_trim "$line")"
+            [[ -n "$line" ]] || continue
+            if [[ ! "$line" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+                echo "skipping $line" >&2
+                continue
+            fi
+            if [[ "${#query[@]}" -gt 0 ]]; then
+                query+=(OR)
+            fi
+            query+=("repo:$line")
+        done <"$watch_file"
+    fi
+    args=(search issues --state open --include-prs=false --limit 30)
+    if [[ "${#query[@]}" -eq 0 ]]; then
+        args+=(--assignee=@me)
+    elif [[ "${#query[@]}" -eq 1 ]]; then
+        repo="${query[0]#repo:}"
+        args+=(--repo "$repo")
+    else
+        args+=(-- "${query[@]}")
+    fi
+    args+=(--json repository,number,title,url)
+    json="$(run_gh "${args[@]}")" || return 1
+    mkdir -p "$(dirname "$issue_cache")"
+    tmp="$(mktemp "${issue_cache}.XXXXXX")"
+    raw="$(mktemp)"
+    printf '%s' "$json" >"$raw"
+    if ! python3 - "$tmp" "$raw" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(sys.argv[2], encoding="utf-8") as handle:
+        items = json.load(handle)
+except json.JSONDecodeError as err:
+    print(f"could not read issues: {err}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(items, list):
+    print("could not read issues", file=sys.stderr)
+    sys.exit(1)
+lines = []
+for item in items:
+    if not isinstance(item, dict) or item.get("isPullRequest"):
+        continue
+    repo = item.get("repository") or {}
+    if isinstance(repo, dict):
+        name = str(repo.get("nameWithOwner") or "")
+    else:
+        name = str(repo)
+    number = item.get("number")
+    title = str(item.get("title") or "").replace("\t", " ").replace("\n", " ").strip()
+    url = str(item.get("url") or "").strip()
+    if not name or number is None or not url:
+        continue
+    if len(title) > 80:
+        title = title[:79].rstrip() + "..."
+    label = f"{name} #{number}"
+    if title:
+        label = f"{label} {title}"
+    lines.append(f"{label}\t{url}")
+with open(path, "w", encoding="utf-8") as handle:
+    if lines:
+        handle.write("\n".join(lines) + "\n")
+PY
+    then
+        rm -f "$tmp" "$raw"
+        return 1
+    fi
+    rm -f "$raw"
+    mv "$tmp" "$issue_cache"
+    count="$(todo_issue_count)"
+    printf '%s open\n' "$count"
+}
+
 awake_hold() {
     exec systemd-inhibit --what=idle --who="Stay awake" --why="Dot menu" --mode=block \
         python3 -c '
@@ -940,6 +1169,8 @@ menu_names = [
     "keyboard-brightness-symbolic",
     "camera-photo-symbolic",
     "object-select-symbolic",
+    "view-list-symbolic",
+    "view-refresh-symbolic",
 ]
 hex_paint = re.compile(r"#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Fa-f])")
 
@@ -1138,6 +1369,45 @@ case "${1:-}" in
                 ;;
         esac
         ;;
+    todo)
+        case "${2:-}" in
+            status)
+                todo_status
+                ;;
+            rows)
+                todo_rows
+                ;;
+            add)
+                shift 2
+                todo_add "$*"
+                ;;
+            done)
+                shift 2
+                todo_mark done "$*"
+                ;;
+            undo)
+                shift 2
+                todo_mark undo "$*"
+                ;;
+            done-rows)
+                todo_done_lines
+                ;;
+            issue-rows)
+                todo_issue_rows
+                ;;
+            open)
+                shift 2
+                todo_issue_open "$*"
+                ;;
+            refresh)
+                todo_refresh
+                ;;
+            *)
+                echo "usage: bar-tools todo status|rows|add|done|undo|done-rows|issue-rows|open|refresh" >&2
+                exit 1
+                ;;
+        esac
+        ;;
     coffee-icon)
         coffee_icon
         ;;
@@ -1188,7 +1458,7 @@ case "${1:-}" in
         esac
         ;;
     *)
-        echo "usage: bar-tools text-size|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|awake|agents-icon" >&2
+        echo "usage: bar-tools text-size|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|todo|awake|agents-icon" >&2
         exit 1
         ;;
 esac

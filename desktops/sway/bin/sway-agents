@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""List agent terminals, then Emacs frames, and focus the one you pick.
+"""List agent terminals, then symserve, then editor windows.
 
 Super+Shift+Ctrl+A runs this. A second press closes it. Enter on a row jumps
 to that window. Each row starts with its menu number, so typing the
 number and Enter jumps there too.
 Agent rows come first and follow the tiles: workspace, then left to
-right or top to bottom, then the tmux window number. Emacs, Neovim,
-and VS Code windows follow in that order, each under a plain left-aligned name.
-The rule is not a window. Enter on an editor row only focuses it.
-Nothing here talks to an editor. The rows are Sway windows.
+right or top to bottom, then the tmux window number. When `symserve` is
+on PATH, windows running it follow under a SymServe heading. Emacs,
+Neovim, and VS Code windows follow in that order, each under a plain
+left-aligned name. The heading is not a window. Enter on a row only
+focuses it. Nothing here starts a program or talks to an editor. The
+rows are Sway windows.
 
-A window counts when grok, ollama, or another agent is in its process
-tree, its title, or a tmux window attached inside it. sjmp pins
+A window counts as an agent when grok, ollama, or another agent is in
+its process tree, its title, or a tmux window attached inside it. It
+counts as symserve only when that command is installed and symserve
+itself is running there, not when a path merely ends in the checkout
+name. sjmp pins
 (~/.config/symjump/favorites.toml) label the row when the agent's
 directory sits under a favorite. An agent-flow tmux window also shows
 its tmux window number; Enter selects that window, then focuses the
@@ -72,6 +77,85 @@ def is_agent(name):
     if name.startswith("grok"):
         return "grok"
     return ""
+
+
+def is_symserve_basename(name):
+    """`symserve`, `symserve-tui`, or `symserve.tui.app`. Not a longer word."""
+    name = os.path.basename(str(name).strip()).lower()
+    if name == "symserve":
+        return True
+    return name.startswith("symserve-") or name.startswith("symserve.")
+
+
+def is_symserve_program(token):
+    """A symserve executable, not a directory whose name is the checkout.
+
+    `~/worx/symworx/symserve` is the project tree. Opening that path in
+    another program is not a symserve window.
+    """
+    if not is_symserve_basename(token):
+        return False
+    if "/" not in str(token) and not str(token).startswith("~"):
+        return True
+    try:
+        return not os.path.isdir(os.path.expanduser(token))
+    except OSError:
+        return False
+
+
+def command_tokens(pid):
+    raw = read_text(f"/proc/{pid}/cmdline")
+    if not raw:
+        return []
+    return [token for token in raw.split("\0") if token]
+
+
+def argv_is_symserve(tokens):
+    """True when symserve is the program, a Python script, or `python -m`.
+
+    A later argument whose basename is `symserve` does not count. That
+    is how `git -C ~/worx/symworx/symserve` and an editor opened on the
+    checkout stay out of this list.
+    """
+    if not tokens:
+        return False
+    if is_symserve_program(tokens[0]):
+        return True
+    for index, token in enumerate(tokens[1:], start=1):
+        if not is_symserve_program(token):
+            continue
+        prev = os.path.basename(tokens[index - 1]).lower()
+        if prev.startswith("python") or prev == "env" or tokens[index - 1] == "-m":
+            return True
+    return False
+
+
+def pid_is_symserve(pid):
+    if is_symserve_basename(comm_of(pid)):
+        return True
+    return argv_is_symserve(command_tokens(pid))
+
+
+def process_is_symserve(pid, children):
+    if pid_is_symserve(pid):
+        return True
+    for child in descendants(pid, children):
+        if pid_is_symserve(child):
+            return True
+    return False
+
+
+def pane_runs_symserve(command, pane_pid, children):
+    if is_symserve_basename(command):
+        return True
+    if str(pane_pid).isdigit() and children is not None:
+        return process_is_symserve(int(pane_pid), children)
+    return False
+
+
+def symserve_installed():
+    """Symserve rows exist only when the command is on PATH."""
+    return bool(shutil_which("symserve"))
 
 
 def agent_in_title(title):
@@ -169,8 +253,12 @@ def tmux_capture(args):
         return ""
 
 
-def tmux_state():
+def tmux_state(children=None, want_symserve=False):
     """Agent tmux windows, and clients attached to their sessions.
+
+    When symserve is installed, a pane running it is recorded on the
+    same slot. The caller lists that pane only if the slot is not
+    already an agent row.
 
     agent-flow (the sjmp dashboard) names the session af-<project> and
     puts the agent in a numbered window. list-clients exits 1 when no
@@ -192,10 +280,13 @@ def tmux_state():
                     "#{pane_current_path}",
                     "#{pane_left}",
                     "#{pane_top}",
+                    "#{pane_pid}",
                 ]
             ),
         ]
     )
+    if want_symserve and children is None:
+        children = children_map()
     clients_raw = tmux_capture(
         [
             "tmux",
@@ -206,9 +297,9 @@ def tmux_state():
     )
     grouped = {}
     for line in panes.splitlines():
-        session, index, name, command, title, path, left, top = (
-            line.split("\t") + [""] * 7
-        )[:8]
+        session, index, name, command, title, path, left, top, pane_pid = (
+            line.split("\t") + [""] * 8
+        )[:9]
         if not index.isdigit() or not SESSION_NAME.match(session):
             continue
         slot = grouped.setdefault(
@@ -220,6 +311,8 @@ def tmux_state():
                 "agents": [],
                 "paths": [],
                 "panes": [],
+                "symserve": False,
+                "symserve_at": None,
             },
         )
         if name and not slot["name"]:
@@ -238,6 +331,13 @@ def tmux_state():
             )
         if path:
             slot["paths"].append(path)
+        if want_symserve and pane_runs_symserve(command, pane_pid, children):
+            slot["symserve"] = True
+            top_n = int(top) if top.isdigit() else 0
+            left_n = int(left) if left.isdigit() else 0
+            at = slot["symserve_at"]
+            if at is None or (top_n, left_n) < at:
+                slot["symserve_at"] = (top_n, left_n)
     agent_windows = []
     for slot in grouped.values():
         slot["panes"].sort(key=lambda pane: (pane["top"], pane["left"]))
@@ -249,6 +349,7 @@ def tmux_state():
                 slot["paths"].append(pane["path"])
         if ordered:
             slot["agents"] = ordered
+        if ordered or slot.get("symserve"):
             agent_windows.append(slot)
     clients = []
     for line in clients_raw.splitlines():
@@ -418,29 +519,39 @@ def shorten(text, limit=42):
     return text[: limit - 1] + "…"
 
 
+def attached_host(session, index, clients, indexed):
+    """Sway window for this tmux window.
+
+    A client showing this window wins. Otherwise the first client on
+    the session is the host, and the window is not the one on screen.
+    """
+    host = None
+    for client in clients:
+        if client["session"] != session:
+            continue
+        sway = host_for(client["pid"], indexed)
+        if sway is None:
+            continue
+        if client["index"] == index:
+            return sway, True
+        if host is None:
+            host = sway
+    return host, False
+
+
 def collect():
     children = children_map()
     indexed = index_windows(windows(), children)
     favorites = load_favorites()
-    agent_windows, clients = tmux_state()
+    installed = symserve_installed()
+    agent_windows, clients = tmux_state(children, want_symserve=installed)
     entries = []
     used = set()
 
     for slot in agent_windows:
-        host = None
-        showing = False
-        for client in clients:
-            if client["session"] != slot["session"]:
-                continue
-            sway = host_for(client["pid"], indexed)
-            if sway is None:
-                continue
-            if client["index"] == slot["index"]:
-                host = sway
-                showing = True
-                break
-            if host is None:
-                host = sway
+        if not slot["agents"]:
+            continue
+        host, showing = attached_host(slot["session"], slot["index"], clients, indexed)
         favorite = match_favorite(slot["paths"], favorites) or favorite_for_session(
             slot["session"], favorites
         )
@@ -491,10 +602,76 @@ def collect():
                 "tmux": None,
             }
         )
+        used.add(window["id"])
 
     entries.sort(key=tile_key)
+    entries.extend(symserve_entries(indexed, agent_windows, clients, favorites, used))
     entries.extend(editor_entries(indexed, used, children))
     return entries
+
+
+def symserve_entries(indexed, slots, clients, favorites, used):
+    """Windows running symserve. Empty when the command is not on PATH."""
+    if not symserve_installed():
+        return []
+    found = []
+    for slot in slots:
+        if not slot.get("symserve") or slot.get("agents"):
+            continue
+        host, showing = attached_host(slot["session"], slot["index"], clients, indexed)
+        favorite = match_favorite(slot.get("paths") or [], favorites) or favorite_for_session(
+            slot["session"], favorites
+        )
+        title = slot.get("name") or "symserve"
+        if host and showing and host.get("name"):
+            title = host["name"]
+        top, left = slot.get("symserve_at") or (0, 0)
+        found.append(
+            {
+                "id": host["id"] if host else None,
+                "app": host["app"] if host else "tmux",
+                "name": title,
+                "workspace": host["workspace"] if host else "",
+                "focused": bool(host and host["focused"] and showing),
+                "agents": [],
+                "place": place_label(favorite),
+                "spot": spot_label(host),
+                "order": host["order"] if host else 10**9,
+                "tmux": {
+                    "session": slot["session"],
+                    "index": slot["index"],
+                    "pane_left": left,
+                    "pane_top": top,
+                },
+                "section": "symserve",
+            }
+        )
+        if host:
+            used.add(host["id"])
+    for window in indexed:
+        if window["id"] in used:
+            continue
+        if not any(pid_is_symserve(pid) for pid in window.get("pids") or ()):
+            continue
+        favorite = match_favorite(cwds(window.get("pids") or ()), favorites)
+        found.append(
+            {
+                "id": window["id"],
+                "app": window.get("app") or "symserve",
+                "name": window.get("name") or "symserve",
+                "workspace": window.get("workspace") or "",
+                "focused": bool(window.get("focused")),
+                "agents": [],
+                "place": place_label(favorite),
+                "spot": spot_label(window),
+                "order": window.get("order", 10**9),
+                "tmux": None,
+                "section": "symserve",
+            }
+        )
+        used.add(window["id"])
+    found.sort(key=tile_key)
+    return found
 
 
 # app_id or process name. A terminal title that merely mentions the
@@ -561,7 +738,7 @@ def row_cells(entry):
     The terminal program (foot) and the tmux session name are not
     columns. Enter still selects a tmux window when the row has one.
     """
-    if entry.get("section") in {label for label, _names in EDITORS}:
+    if entry.get("section"):
         kind = entry["section"]
     else:
         kind = ", ".join(entry["agents"])
@@ -597,24 +774,28 @@ def paint_row(number, row, keep, widths):
     return "  ·  ".join(shown)
 
 
-SECTION_LABEL = {
-    "emacs": "Emacs",
-    "neovim": "Neovim",
-    "vscode": "VS Code",
-}
+SECTIONS = (
+    ("symserve", "SymServe"),
+    ("emacs", "Emacs"),
+    ("neovim", "Neovim"),
+    ("vscode", "VS Code"),
+)
 
 
 def separator_row(label):
     """Section name only, left aligned, like the Agents prompt. Not a window."""
-    return SECTION_LABEL.get(label, label)
+    for key, title in SECTIONS:
+        if key == label:
+            return title
+    return label
 
 
 def format_rows(entries):
-    """One grid. Agents, then a labeled rule for each editor that is open."""
-    section_names = {label for label, _names in EDITORS}
+    """One grid. Agents, then symserve, then each editor that is open."""
+    section_names = {label for label, _title in SECTIONS}
     agents = [entry for entry in entries if entry.get("section") not in section_names]
     groups = []
-    for label, _names in EDITORS:
+    for label, _title in SECTIONS:
         rows = [entry for entry in entries if entry.get("section") == label]
         if rows:
             groups.append((label, rows))
@@ -799,7 +980,10 @@ def main():
     _lock, pidfile = acquire()
     entries = collect()
     if not entries:
-        notify("No agent or editor windows")
+        if symserve_installed():
+            notify("No agent, symserve, or editor windows")
+        else:
+            notify("No agent or editor windows")
         return 0
     labels, targets = format_rows(entries)
     index = pick_index(choose(labels, pidfile), labels)

@@ -60,7 +60,9 @@ ask() {
     done
 }
 
-if [[ -f /run/.containerenv ]]; then
+# Toolbox marker. Tests point OLLAMA_CONTAINERENV at a stand-in file.
+containerenv="${OLLAMA_CONTAINERENV:-/run/.containerenv}"
+if [[ -f "$containerenv" ]]; then
     echo "Inside a toolbox. Install Ollama on the host." >&2
     exit 1
 fi

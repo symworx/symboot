@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # One menu for the four dots on the left of the bar.
 # A click on the dots toggles it. Super+Space does too, and so does Super+D.
+# Super+Ctrl+D opens the Do list. A second press closes it.
 # Super+M hides the focused window on the scratchpad. A bare Super tap does not.
 # On Hyprland, a Super tap still opens the window list.
 # Return runs a row. Right or Super+L opens a row that leads somewhere.
 # Left, Super+H, or Escape goes back one level. On the first page, Escape closes it.
-# Rows carry an icon. Text size, recording, reminders, and stay awake live here.
+# Rows carry an icon. Text size, recording, reminders, the Do list, and stay awake live here.
 set -euo pipefail
 
 runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -93,6 +94,10 @@ icon_for() {
         Emacs) menu_icon_file accessories-text-editor-symbolic ;;
         Web) menu_icon_file web-browser-symbolic ;;
         Files) menu_icon_file system-file-manager-symbolic ;;
+        Do | Do\ * | New) menu_icon_file view-list-symbolic ;;
+        Issues | Issues\ *) menu_icon_file web-browser-symbolic ;;
+        Done | Done\ *) menu_icon_file object-select-symbolic ;;
+        Refresh) menu_icon_file view-refresh-symbolic ;;
         Look | Theme | Hue | Background | "Lock picture") menu_icon_file preferences-desktop-appearance-symbolic ;;
         Desk | Displays) menu_icon_file video-display-symbolic ;;
         Capture) menu_icon_file camera-photo-symbolic ;;
@@ -160,9 +165,16 @@ menu() {
         fi
     done
     set +e
+    # Left and Right start as the text cursor. Super+h and Super+l start as
+    # row movement in the theme. Free them first. Binding a key twice makes
+    # rofi show an error instead of the menu.
     # 10 left/Super+h, 11 right/Super+l, 12 Escape. A killed rofi is 1.
     run_rofi -dmenu -i -show-icons -p "$prompt" -no-custom -pid "$pidfile" \
         -selected-row "$selected" \
+        -kb-move-char-back "Control+b" \
+        -kb-move-char-forward "Control+f" \
+        -kb-row-left "Control+Page_Up" \
+        -kb-row-right "Control+Page_Down" \
         -kb-row-up "Up,Super+k" \
         -kb-row-down "Down,Super+j" \
         -kb-cancel "Control+g" \
@@ -358,6 +370,7 @@ Super+Shift+F        Files
 Super+Shift+N        Emacs
 Super+Space          Dot menu
 Super+D              Dot menu
+Super+Ctrl+D         Do list
 Menu Right, Super+L  Open that menu row
 Menu Left, Super+H   Back one menu level
 Menu Escape          Back one menu level
@@ -369,7 +382,7 @@ Super+T              Float the window
 Super+Shift+Space    Float the window
 Super+Y              Tile or float focus
 Super+A              Parent container
-Super+Shift+Ctrl+A   Agents, then editors
+Super+Shift+Ctrl+A   Agents, symserve, editors
 Super+Ctrl+U         Usage, under the bar
 Super+Shift+Alt+M    Spotify
 Super+F              Fullscreen
@@ -421,6 +434,7 @@ Super+Shift+F        Files
 Super+Shift+N        Emacs
 Super+Space          Dot menu
 Super+D              Dot menu
+Super+Ctrl+D         Do list
 Menu Right, Super+L  Open that menu row
 Menu Left, Super+H   Back one menu level
 Menu Escape          Back one menu level
@@ -839,6 +853,10 @@ ask_line() {
     set +e
     run_rofi -dmenu -p "$prompt" -pid "$pidfile" \
         "${rofi_color[@]}" \
+        -kb-move-char-back "Control+b" \
+        -kb-move-char-forward "Control+f" \
+        -kb-row-left "Control+Page_Up" \
+        -kb-row-right "Control+Page_Down" \
         -kb-row-up "Up,Super+k" \
         -kb-row-down "Down,Super+j" \
         -kb-cancel "Control+g" \
@@ -900,9 +918,100 @@ remind_menu() {
     done
 }
 
+do_label() {
+    local count
+    count="$(bar_tools todo status 2>/dev/null || echo 0)"
+    if [[ "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]]; then
+        printf 'Do (%s) ›\n' "$count"
+    else
+        printf '%s\n' "Do ›"
+    fi
+}
+
+do_new() {
+    local message
+    ask_line "New item" 420
+    [[ "$nav" == accept ]] || return 0
+    message="$choice"
+    [[ -n "$message" ]] || return 0
+    if bar_tools todo add "$message" >/dev/null; then
+        notify Do "Added"
+    else
+        notify Do "Could not add it"
+    fi
+}
+
+do_done_menu() {
+    local rows=() lines
+    while true; do
+        mapfile -t rows < <(bar_tools todo done-rows)
+        [[ "${#rows[@]}" -gt 0 ]] || return 0
+        lines="${#rows[@]}"
+        ((lines > 12)) && lines=12
+        menu "$lines" Done 460 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept || "$nav" == into ]] || continue
+        bar_tools todo undo "$choice" || notify Do "Could not put it back"
+    done
+}
+
+do_issues_menu() {
+    local rows=() lines url rc
+    while true; do
+        mapfile -t rows < <(bar_tools todo issue-rows)
+        [[ "${#rows[@]}" -gt 0 ]] || rows=(Refresh)
+        lines="${#rows[@]}"
+        ((lines > 12)) && lines=12
+        menu "$lines" Issues 560 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept || "$nav" == into ]] || continue
+        if [[ "$choice" == Refresh ]]; then
+            rc=0
+            url="$(bar_tools todo refresh 2>&1)" || rc=$?
+            if [[ "$rc" -eq 0 ]]; then
+                notify Issues "${url:-Updated}"
+            else
+                notify Issues "${url:-Could not refresh}"
+            fi
+            continue
+        fi
+        url="$(bar_tools todo open "$choice" 2>/dev/null || true)"
+        if [[ -n "$url" ]] && command -v xdg-open >/dev/null 2>&1; then
+            xdg-open "$url" >/dev/null 2>&1 &
+        else
+            notify Issues "No link for that row"
+        fi
+    done
+}
+
+do_menu() {
+    local rows=() lines
+    while true; do
+        mapfile -t rows < <(bar_tools todo rows)
+        [[ "${#rows[@]}" -gt 0 ]] || rows=(New "Issues ›")
+        lines="${#rows[@]}"
+        ((lines > 12)) && lines=12
+        menu "$lines" Do 520 "${rows[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept || "$nav" == into ]] || continue
+        case "$choice" in
+            New) do_new ;;
+            Done | Done\ *) do_done_menu ;;
+            Issues | Issues\ *) do_issues_menu ;;
+            *)
+                bar_tools todo done "$choice" || notify Do "Could not mark it done"
+                ;;
+        esac
+    done
+}
+
 main_rows() {
     printf '%s\n' \
         Apps Term Emacs Web Files \
+        "$(do_label)" \
         "Look ›" "Desk ›" "Capture ›" "Session ›"
 }
 
@@ -1059,6 +1168,16 @@ case "${1:-}" in
         keys_menu --print
         exit 0
         ;;
+    do)
+        # Super+Ctrl+D opens the list. A second press, or a press while
+        # another menu is open, closes it.
+        if pgrep -x rofi >/dev/null 2>&1; then
+            pkill -x rofi || true
+            exit 0
+        fi
+        do_menu
+        exit 0
+        ;;
     power)
         # A second click, or a click while another menu is open, closes it.
         if pgrep -x rofi >/dev/null 2>&1; then
@@ -1095,6 +1214,14 @@ if super_is_chord "${1:-}"; then
     exit 0
 fi
 
+# Super+Space toggles. The Do list and the app list do not hold this lock,
+# and neither does a rofi error dialog. Starting another rofi then shows
+# "Rofi already running" instead of the menu.
+if pgrep -x rofi >/dev/null 2>&1; then
+    pkill -x rofi || true
+    exit 0
+fi
+
 exec 9>"$lock"
 if ! flock -n 9; then
     close_menu
@@ -1107,6 +1234,7 @@ while true; do
     read_choice
     [[ "$nav" == back ]] && exit 0
     case "$choice" in
+        Do | Do\ *) do_menu ;;
         Look) look_menu ;;
         Desk) desk_menu ;;
         Capture) capture_menu ;;

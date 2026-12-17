@@ -34,14 +34,22 @@ been saved yet.
 Foot keeps an existing `font=` line. A new `foot.ini` includes `theme-unicorn`.
 On Sway, Ctrl+Alt+Shift+T cycles that theme and Ctrl+Alt+Shift+P goes back.
 The next Foot window picks it up. Super+Space opens the dot menu, and so
-does a click on the four dots. Super+D opens it too. The first page is
-Apps, Term, Emacs, Web, and Files, then Look, Desk, Capture, and Session.
+does a click on the four dots. Super+D opens it too. Super+Ctrl+D opens
+the Do list on its own. The first page is Apps, Term, Emacs, Web, and
+Files, then Do, Look, Desk, Capture, and Session. Do keeps your lines in
+`~/.config/desktop/todos`. New adds one. Choosing a line marks it done,
+and Done puts it back. Issues shows a cached GitHub list. Refresh fills
+that cache. `~/.config/desktop/issues.watch`, one `org/repo` per line,
+chooses the repositories. With no watch file, Issues is the open issues
+assigned to you.
 Return runs a row. Right or Super+L opens a row that leads somewhere.
 Left, Super+H, or Escape goes back one level. On the first page, Escape
 closes the menu. App launches match Omarchy: Super+Return starts Foot,
 Super+Shift+B opens Firefox, Super+Shift+F opens files, and Super+Shift+N
 opens Emacs. The current track sits to the right of the clock, and Look
-can hide that title. The block robot opens the agent list. Look sets the
+can hide that title. The block robot opens the agent list. When `symserve`
+is on PATH, that list adds a SymServe section for windows running it.
+Look sets the
 text size (10 pt, then 9, 11, 12, 14, or 16). Capture starts a recording.
 Session holds a reminder or stay awake. The bar leaves a mark while a
 microphone, camera, or screen share is live. Notifications use dunst, and
@@ -61,6 +69,7 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
+| Super+Ctrl+D | Do list. Press again to close it |
 | Super+Alt+Space | App list. Press again to close it |
 | Super+Shift+Alt+M | Spotify, or focus its window |
 | Super+Shift+Ctrl+A | Agent list |
@@ -124,6 +133,7 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
+| Super+Ctrl+D | Do list. Press again to close it |
 | Super+Alt+Space | App list |
 | Super+Shift+Alt+M | Spotify, or focus its window |
 | Super+Ctrl+U | Usage strip under the bar |
