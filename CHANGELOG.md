@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-17
+
 ### Changed
 
 - The Bluetooth mark in the bar is drawn on the 16px grid, so its edges stay hard.
@@ -72,5 +74,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Version Links
 
+[0.2.3]: https://github.com/symworx/symboot/releases/tag/v0.2.3
 [0.2.0]: https://github.com/symworx/symboot/releases/tag/v0.2.0
 [0.1.0]: https://github.com/symworx/symboot/releases/tag/v0.1.0
