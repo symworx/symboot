@@ -34,9 +34,10 @@ been saved yet.
 Foot keeps an existing `font=` line. A new `foot.ini` includes `theme-unicorn`.
 On Sway, Ctrl+Alt+Shift+T cycles that theme and Ctrl+Alt+Shift+P goes back.
 The next Foot window picks it up. Super+Space opens the dot menu, and so
-does a click on the four dots. Super+D opens it too. Super+Ctrl+D opens
-the Do list on its own. The first page is Apps, Term, Emacs, Web, and
-Files, then Do, Look, Desk, Capture, and Session. Do keeps your lines in
+does a click on the four dots. Super+D opens it too. Super+Ctrl+G opens
+the Do list on its own. Super+Ctrl+D opens the app list. The first page
+is Apps, Term, Emacs, Web, and Files, then Do, Look, Desk, Capture, and
+Session. Do keeps your lines in
 `~/.config/desktop/todos`. New adds one. Choosing a line marks it done,
 and Done puts it back. Issues shows a cached GitHub list. Refresh fills
 that cache. `~/.config/desktop/issues.watch`, one `org/repo` per line,
@@ -69,7 +70,8 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
-| Super+Ctrl+D | Do list. Press again to close it |
+| Super+Ctrl+D | App list. Press again to close it |
+| Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list. Press again to close it |
 | Super+Shift+Alt+M | Spotify, or focus its window |
 | Super+Shift+Ctrl+A | Agent list |
@@ -133,7 +135,8 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
-| Super+Ctrl+D | Do list. Press again to close it |
+| Super+Ctrl+D | App list |
+| Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list |
 | Super+Shift+Alt+M | Spotify, or focus its window |
 | Super+Ctrl+U | Usage strip under the bar |
