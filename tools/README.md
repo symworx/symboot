@@ -12,6 +12,7 @@ tools/install-ai-cli.sh
 tools/install-ai-cli.sh grok claude
 tools/install-ai-cli.sh --all
 tools/install-ollama.sh
+tools/install-hermes-agent.sh
 ```
 
 `install-ai-cli.sh` installs the official Grok, Claude Code, Codex,
@@ -22,3 +23,10 @@ installer command and does not run it.
 the release into `/usr/local` and starts a systemd user service on
 127.0.0.1:11434. It refuses to run inside a toolbox. `--yes` skips the
 question.
+
+`install-hermes-agent.sh` is not asked by `scripts/setup.sh`. It runs
+the Hermes Agent gateway from `docker.io/nousresearch/hermes-agent:stable`
+in a rootless podman container. `~/.hermes` is mounted at `/opt/data`.
+The service is `hermes-agent.service`. No host port is published.
+`--yes` skips the question. `--dry-run` prints the commands and does
+not pull.

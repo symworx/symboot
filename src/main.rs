@@ -807,6 +807,80 @@ mod script_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn hermes_dry_run_describes_the_container_and_does_not_start_it() {
+        let dir = scratch();
+        let marker = dir.join("podman-ran");
+        let podman = dir.join("bin/podman");
+        fs::write(
+            &podman,
+            format!("#!/bin/sh\necho ran >> {}\nexit 99\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&podman).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&podman, perms).unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-hermes-agent.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("HERMES_CONTAINERENV", dir.join("no-containerenv"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("would pull docker.io/nousresearch/hermes-agent:stable"));
+        assert!(body.contains("gateway run"));
+        assert!(body.contains("/opt/data"));
+        assert!(body.contains("would write"));
+        assert!(body.contains("hermes-agent.service"));
+        assert!(body.contains("The API port is not published."));
+        assert!(!marker.exists(), "dry-run started podman");
+        assert!(!dir.join("home/.config/systemd/user/hermes-agent.service").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hermes_skips_when_the_answer_is_no() {
+        let dir = scratch();
+        let mut skipped = Command::new("bash")
+            .arg(repo().join("tools/install-hermes-agent.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("HERMES_CONTAINERENV", dir.join("no-containerenv"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        skipped.stdin.as_mut().unwrap().write_all(b"n\n").unwrap();
+        let skipped = skipped.wait_with_output().unwrap();
+        let body = text(&skipped);
+        assert!(skipped.status.success(), "{body}");
+        assert!(body.contains("No install selected."));
+        assert!(!body.contains("would pull"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hermes_refuses_to_run_inside_a_toolbox() {
+        let dir = scratch();
+        let marker = dir.join("containerenv");
+        fs::write(&marker, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-hermes-agent.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("HERMES_CONTAINERENV", &marker)
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body.contains("Inside a toolbox. Install Hermes from the host."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn setup_dry_run(dir: &std::path::Path, os_release: &str) -> std::process::Output {
         let marker = dir.join("called");
         let stub = dir.join("bin");
