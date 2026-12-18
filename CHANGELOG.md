@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `tools/install-hermes-agent.sh` runs the Hermes Agent gateway from the official image in a rootless podman container. It is not part of `symboot install`.
+
 ## [0.2.3] - 2026-12-17
 
 ### Changed
