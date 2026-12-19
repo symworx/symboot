@@ -27,7 +27,9 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c 'systemctl --user is-active --quiet graphical-session.target || systemd-run --user --unit=hypr-session-kick.service --property=Type=oneshot --property=RemainAfterExit=yes --property=Requires=graphical-session.target --property=After=graphical-session.target --collect /usr/bin/true'")
 
     -- Desktop pieces. Apply a stored fill before hyprpaper reads its config.
+    -- Space is the saved monitor scale. It runs before the bar is drawn.
     os.execute(localbin .. "/desktop-background apply-saved")
+    hl.exec_cmd(localbin .. "/bar-tools space apply --scales")
     hl.exec_cmd("hyprpaper")
     hl.exec_cmd("waybar")
     hl.exec_cmd("mako")
@@ -103,6 +105,7 @@ hl.bind(mainMod .. " + CTRL + space", hl.dsp.exec_cmd(localbin .. "/desktop-back
 hl.bind(mainMod .. " + CTRL + W", hl.dsp.exec_cmd(localbin .. "/desktop-background next"))
 hl.bind(mainMod .. " + CTRL + T", hl.dsp.exec_cmd(localbin .. "/cycle-ptyxis-palette next"))
 hl.bind(mainMod .. " + CTRL + U", hl.dsp.exec_cmd(localbin .. "/usage-bar toggle"))
+hl.bind(mainMod .. " + CTRL + C", hl.dsp.exec_cmd(localbin .. "/bar-tools awake toggle"))
 hl.bind("CTRL + ALT + SHIFT + B", hl.dsp.exec_cmd(localbin .. "/desktop-background next"))
 -- Tap Super to open the window list. Tap again to close it.
 -- release = true so a Super+key chord does not also toggle it.

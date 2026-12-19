@@ -10,7 +10,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Super+Ctrl+C toggles stay awake. The coffee cup does the same.
+- Look → Space scales each monitor from 1 to 2.5 in quarter steps. More space is the smallest scale, Less space is the largest, and Normal space is the scale that monitor already used.
+- The usage strip shows this machine's cores, RAM, and GPU. Super+Ctrl+U opens that strip. The next press adds each online host in `~/.config/desktop/usage.hosts`, with the host name above its cores. The next press closes both. Every strip is the same width: cores on the left, RAM in the middle, GPU on the right.
 - `tools/install-hermes-agent.sh` runs the Hermes Agent gateway from the official image in a rootless podman container. It is not part of `symboot install`.
+
+### Changed
+
+- Core squares in the usage strip use the same 2pt gap horizontally and vertically.
+- The usage strip shows this machine's short name above its cores, in the same place as a remote host.
 
 ## [0.2.3] - 2026-12-17
 

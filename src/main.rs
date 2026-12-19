@@ -1330,6 +1330,10 @@ finally:
             .args(args)
             .env("HOME", dir.join("home"))
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SWAYSOCK")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env_remove("SPACE_OUTPUTS")
+            .env_remove("SPACE_COMPOSITOR")
             .env("XDG_RUNTIME_DIR", dir.join("run"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
@@ -1345,6 +1349,94 @@ finally:
         let mut perms = fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[test]
+    fn space_names_the_ends_and_remembers_normal() {
+        let dir = scratch();
+        let middle = run_bar(&dir, &["space", "rows", "--normal", "1.5", "--current", "1"]);
+        let body = text(&middle);
+        assert!(middle.status.success(), "{body}");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.first().copied(), Some("0"));
+        assert_eq!(
+            &lines[1..],
+            ["More space", "1.25", "Normal space", "1.75", "2", "2.25", "Less space",]
+        );
+        let low = run_bar(&dir, &["space", "rows", "--normal", "1", "--current", "1"]);
+        let low_body = text(&low);
+        assert!(low.status.success(), "{low_body}");
+        assert!(low_body.lines().any(|line| line == "Normal space"));
+        assert!(!low_body.contains("More space"));
+        let high = run_bar(&dir, &["space", "rows", "--normal", "2.5", "--current", "2.5"]);
+        assert!(!text(&high).contains("Less space"), "{}", text(&high));
+
+        let less = run_bar(&dir, &["space", "factor", "--normal", "1.5", "--label", "Less space"]);
+        assert_eq!(text(&less).trim(), "2.5");
+        let step = run_bar(&dir, &["space", "factor", "--normal", "1.5", "--label", "1.25"]);
+        assert_eq!(text(&step).trim(), "1.25");
+        let missing = run_bar(&dir, &["space", "factor", "--normal", "1", "--label", "More space"]);
+        assert!(!missing.status.success());
+
+        let rejected = run_bar(
+            &dir,
+            &[
+                "space",
+                "set",
+                "--key",
+                "Dell U2720Q",
+                "--normal",
+                "1.5",
+                "--scale",
+                "1.6",
+                "--save-only",
+            ],
+        );
+        assert!(!rejected.status.success(), "{}", text(&rejected));
+
+        let saved = run_bar(
+            &dir,
+            &[
+                "space",
+                "set",
+                "--key",
+                "Dell U2720Q",
+                "--normal",
+                "1.5",
+                "--scale",
+                "2",
+                "--save-only",
+            ],
+        );
+        assert!(saved.status.success(), "{}", text(&saved));
+        let again = run_bar(
+            &dir,
+            &["space", "set", "--key", "Dell U2720Q", "--scale", "1.25", "--save-only"],
+        );
+        assert!(again.status.success(), "{}", text(&again));
+        let file = fs::read_to_string(dir.join("home/.config/desktop/space.json")).unwrap();
+        assert!(file.contains("\"normal\": 1.5"), "{file}");
+        assert!(file.contains("\"scale\": 1.25"), "{file}");
+        assert!(!file.contains("\"scale\": 2"), "{file}");
+
+        let shown = Command::new("bash")
+            .arg(repo().join("desktops/waybar/bin/bar-tools"))
+            .args(["space", "outputs"])
+            .env("HOME", dir.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SWAYSOCK")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env(
+                "SPACE_OUTPUTS",
+                r#"[{"name":"DP-1","make":"Dell","model":"U2720Q","serial":"","scale":1.25,"active":true},{"name":"eDP-1","make":"Dell","model":"U2720Q","serial":"ABCD","scale":1,"active":false}]"#,
+            )
+            .output()
+            .unwrap();
+        let listed = text(&shown);
+        assert!(shown.status.success(), "{listed}");
+        assert!(listed.contains("Dell U2720Q\tU2720Q\n"), "{listed}");
+        assert!(!listed.contains("eDP-1"), "{listed}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1461,6 +1553,174 @@ printf '%s\n' '[]'
         let kept = fs::read_to_string(&cache).unwrap();
         assert!(kept.contains("symworx/symboot #3 Keep"));
         assert!(text(&run_bar(&dir, &["todo", "rows"])).contains("Issues (1) ›"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_exe(path: &std::path::Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    fn remote_sample() -> &'static str {
+        "\
+MemTotal:       11861416 kB
+MemAvailable:    5569508 kB
+busy 0
+vram_used 99983360
+vram_total 4294967296
+## cpu
+cpu  50 0 50 100 0 0 0 0
+cpu0 10 0 0 90 0 0 0 0
+cpu1 40 0 50 10 0 0 0 0
+## cpu
+cpu  100 0 100 150 0 0 0 0
+cpu0 20 0 0 170 0 0 0 0
+cpu1 80 0 100 20 0 0 0 0
+"
+    }
+
+    fn run_remote(dir: &std::path::Path) -> std::process::Output {
+        Command::new("python3")
+            .arg(repo().join("desktops/waybar/bin/waybar-remote"))
+            .env("HOME", dir.join("home"))
+            .env("XDG_CONFIG_HOME", dir.join("home/.config"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("FAKE_SSH_DIR", dir.join("ssh"))
+            .env("FAKE_SSH_LOG", dir.join("ssh.log"))
+            .env("FAKE_TAILSCALE", dir.join("tailscale.json"))
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn remote_usage_self_test() {
+        let output = Command::new("python3")
+            .arg(repo().join("desktops/waybar/bin/waybar-remote"))
+            .arg("--self-test")
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("waybar-remote self-test ok"));
+    }
+
+    #[test]
+    fn remote_usage_shows_cores_for_an_online_host() {
+        let dir = scratch();
+        fs::create_dir_all(dir.join("home/.config/desktop")).unwrap();
+        fs::write(
+            dir.join("home/.config/desktop/usage.hosts"),
+            "# note\ngpuhost core@gpuhost\nother core@other\nbare\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tailscale.json"),
+            r#"{"Peer":{"a":{"HostName":"gpuhost","Online":true,"DNSName":"gpuhost.example.ts.net."},"b":{"HostName":"other","Online":false,"DNSName":"other.example.ts.net."}}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("ssh")).unwrap();
+        fs::write(dir.join("ssh/core@gpuhost"), remote_sample()).unwrap();
+        write_exe(&dir.join("bin/tailscale"), "#!/bin/sh\ncat \"$FAKE_TAILSCALE\"\n");
+        write_exe(
+            &dir.join("bin/ssh"),
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+target=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -o) prev=-o; continue ;;
+    -*) continue ;;
+  esac
+  target=$arg
+  break
+done
+if [ -f "$FAKE_SSH_DIR/$target.fail" ]; then
+  cat "$FAKE_SSH_DIR/$target.fail" >&2
+  exit 1
+fi
+cat "$FAKE_SSH_DIR/$target"
+"#,
+        );
+        let output = run_remote(&dir);
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("\"class\": \"on\""), "{body}");
+        assert!(body.contains("RAM   6.0/ 11.3G"), "{body}");
+        assert!(body.contains("GPU   0%    0.1/4.0G"), "{body}");
+        assert!(body.contains("0.1/4.0G"), "{body}");
+        assert!(body.contains("CPU 67%"), "{body}");
+        assert!(body.contains("■"), "{body}");
+        assert!(!body.contains("other"), "{body}");
+        let log = fs::read_to_string(dir.join("ssh.log")).unwrap();
+        assert!(log.contains("core@gpuhost"), "{log}");
+        assert!(!log.contains("core@other"), "{log}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_usage_marks_a_failed_ssh_and_hides_when_tailscale_is_down() {
+        let dir = scratch();
+        fs::create_dir_all(dir.join("home/.config/desktop")).unwrap();
+        fs::write(dir.join("home/.config/desktop/usage.hosts"), "gpuhost core@gpuhost\n").unwrap();
+        fs::write(
+            dir.join("tailscale.json"),
+            r#"{"Peer":{"a":{"HostName":"gpuhost","Online":true}}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("ssh")).unwrap();
+        fs::write(dir.join("ssh/core@gpuhost.fail"), "Permission denied\n").unwrap();
+        write_exe(&dir.join("bin/tailscale"), "#!/bin/sh\ncat \"$FAKE_TAILSCALE\"\n");
+        write_exe(
+            &dir.join("bin/ssh"),
+            r#"#!/bin/sh
+target=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -o) prev=-o; continue ;;
+    -*) continue ;;
+  esac
+  target=$arg
+  break
+done
+if [ -f "$FAKE_SSH_DIR/$target.fail" ]; then
+  cat "$FAKE_SSH_DIR/$target.fail" >&2
+  exit 1
+fi
+cat "$FAKE_SSH_DIR/$target"
+"#,
+        );
+        let failed = run_remote(&dir);
+        let body = text(&failed);
+        assert!(failed.status.success(), "{body}");
+        assert!(body.contains("\"class\": \"on\""), "{body}");
+        assert!(body.contains(r#"font_size=\"9216\">gpuhost"#), "{body}");
+        assert!(body.contains("RAM     —/    — "), "{body}");
+        assert!(body.contains("GPU    —"), "{body}");
+        assert!(body.contains("Permission denied"), "{body}");
+        assert_eq!(body.matches(r#"alpha=\"1\""#).count(), 8, "{body}");
+        assert!(!body.contains("foreground="), "{body}");
+
+        write_exe(&dir.join("bin/tailscale"), "#!/bin/sh\nexit 1\n");
+        let down = run_remote(&dir);
+        let quiet = text(&down);
+        assert!(down.status.success(), "{quiet}");
+        assert!(quiet.contains("\"class\": \"off\""), "{quiet}");
+        assert!(quiet.contains("No remote hosts"), "{quiet}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

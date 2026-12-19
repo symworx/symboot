@@ -9,13 +9,28 @@ on pink. White is not on the scale, so a hot core stays a color.
 
 import json
 import os
+import socket
 import sys
 import time
 from pathlib import Path
 
 COLS = 8
+# Host names, core cells, and the RAM/GPU text share this size.
+TEXT_PT = 9
 CELL = "■"
-GAP = "\u2006"
+# Adwaita Sans leaves 1pt of side bearing on the square, so nothing
+# between the cells is already a 2pt ink gap. An extra space makes the
+# columns wider than the rows.
+GAP = ""
+# Absolute Pango line height, 1024 units per point. 9pt of ink plus the
+# same 2pt gap. The stats share it, or their taller monospace line box
+# opens the rows back up.
+ROW_PITCH = (TEXT_PT + 2) * 1024
+# Four monospace spaces between the columns. Every host uses the same
+# fields, so the core grid, RAM, and GPU land on the same x positions.
+GUTTER = "    "
+RAM_WIDTH = 16
+GPU_WIDTH = 20
 # Purple and pink are the ends. Amber sits in the middle so a core at
 # half load is warm, not another shade of pink.
 STOPS = (
@@ -39,9 +54,21 @@ def color(percent):
     return "#{:02X}{:02X}{:02X}".format(*last)
 
 
+def local_name():
+    """Short host name. A remote strip puts its label in the same place."""
+    raw = socket.gethostname().split(".", 1)[0].strip()
+    return raw or "localhost"
+
+
+def label(name):
+    """Host name, drawn above that host's cores."""
+    safe = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return f'<span font_size="{TEXT_PT * 1024}">{safe}</span>'
+
+
 def point_size(rows):
-    # The bar is 36px tall. Two rows stay large. Further rows shrink so
-    # a third and a fourth still fit. Past that the cells stay at the
+    # Two rows stay large. Further rows shrink so a third and a fourth
+    # still fit under the source name. Past that the cells stay at the
     # smallest size and the extra rows are still drawn.
     if rows <= 2:
         return 9
@@ -55,13 +82,105 @@ def grid(levels):
     rows = []
     for start in range(0, len(levels), COLS):
         chunk = levels[start : start + COLS]
-        cells = [
-            f'<span foreground="{color(percent)}">{CELL}</span>' for percent in chunk
-        ]
+        cells = [f'<span foreground="{color(percent)}">{CELL}</span>' for percent in chunk]
         rows.append(GAP.join(cells))
     size = point_size(len(rows)) * 1024
     body = "\n".join(rows)
     return f'<span font_size="{size}">{body}</span>'
+
+
+def ram_field(total_kb, avail_kb):
+    """Fixed-width RAM. Missing values keep the same width."""
+    if total_kb is None or avail_kb is None or total_kb <= 0:
+        text = f"RAM {'—':>5}/{'—':>5} "
+    else:
+        used = max(0, total_kb - avail_kb) / 1024 / 1024
+        total = total_kb / 1024 / 1024
+        text = f"RAM {used:5.1f}/{total:5.1f}G"
+    if len(text) != RAM_WIDTH:
+        text = f"{text[:RAM_WIDTH]:<{RAM_WIDTH}}"
+    return text
+
+
+def vram_field(used, total, unit):
+    if used is None or total is None or total <= 0:
+        return ""
+    scale = 1024.0 if unit == "mib" else float(1024**3)
+    return f"{used / scale:.1f}/{total / scale:.1f}G"
+
+
+def gpu_field(busy, vram):
+    """Fixed-width GPU. VRAM shares this column. Missing values keep the width."""
+    busy_s = f"{'—':>4}" if busy is None else f"{busy:3d}%"
+    vram_s = f"{vram:>10}" if vram else " " * 10
+    text = f"GPU {busy_s}  {vram_s}"
+    if len(text) != GPU_WIDTH:
+        text = f"{text[:GPU_WIDTH]:<{GPU_WIDTH}}"
+    return text
+
+
+def _escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def format_bar(name, levels, ram, gpu):
+    """One host. Cores on the left, RAM in the middle, GPU on the right.
+
+    A short core row is padded to eight cells so the columns stay put.
+    RAM and GPU stay in those columns, on the first core row. Further
+    rows are cores only.
+    A name is drawn above the cores. This machine passes its short host name.
+    Every host uses the same cell size, so a longer grid grows down
+    and the columns stay the same width.
+    """
+    chunks = [levels[start : start + COLS] for start in range(0, len(levels), COLS)]
+    if not chunks:
+        chunks = [[]]
+    point = TEXT_PT * 1024
+    # The numbers stay on the first core row. A downward shift would
+    # make Pango open that row's line box, which undoes the even gap.
+    stats = (
+        f'<span font_family="monospace" font_size="{point}" line_height="{ROW_PITCH}">'
+        f"{_escape(GUTTER + ram + GUTTER + gpu)}</span>"
+    )
+    lines = [label(name)] if name else []
+    for index, chunk in enumerate(chunks):
+        cells = [f'<span foreground="{color(percent)}">{CELL}</span>' for percent in chunk]
+        while len(cells) < COLS:
+            cells.append(f'<span alpha="1">{CELL}</span>')
+        row = f'<span font_size="{point}" line_height="{ROW_PITCH}">{GAP.join(cells)}</span>'
+        lines.append(row + stats if index == 0 else row)
+    return "\n".join(lines)
+
+
+def read_local_stats():
+    """RAM and GPU for this machine, in the same fields as a remote host."""
+    total = avail = None
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1])
+    except OSError:
+        pass
+    busy = None
+    vram_used = vram_total = None
+    devices = sorted(Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"))
+    for node in devices:
+        try:
+            busy = int(node.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        device = node.parent
+        try:
+            vram_used = int((device / "mem_info_vram_used").read_text(encoding="ascii").strip())
+            vram_total = int((device / "mem_info_vram_total").read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            vram_used = vram_total = None
+        break
+    return ram_field(total, avail), gpu_field(busy, vram_field(vram_used, vram_total, "bytes"))
 
 
 def tooltip(overall, levels):
@@ -136,9 +255,13 @@ def measure():
 
 
 def payload(overall, levels):
+    ram, gpu = read_local_stats()
+    name = local_name()
+    text = format_bar(name, levels, ram, gpu)
+    tip = "\n".join([name, tooltip(overall, levels), ram.strip(), gpu.strip()])
     return {
-        "text": grid(levels),
-        "tooltip": tooltip(overall, levels),
+        "text": text,
+        "tooltip": tip,
         "percentage": overall,
     }
 
@@ -165,6 +288,40 @@ def self_test():
     assert color(90) != color(100)
     tip = tooltip(14, [1, 2, 3, 4])
     assert tip.splitlines() == ["CPU 14%", "  1   2   3   4"]
+    assert label("a<b") == '<span font_size="9216">a&lt;b</span>'
+    ram = ram_field(11861416, 5569508)
+    gpu = gpu_field(0, vram_field(99983360, 4294967296, "bytes"))
+    assert ram == "RAM   6.0/ 11.3G" and len(ram) == RAM_WIDTH
+    assert gpu == "GPU   0%    0.1/4.0G" and len(gpu) == GPU_WIDTH
+    assert len(ram_field(None, None)) == RAM_WIDTH
+    assert len(gpu_field(None, "")) == GPU_WIDTH
+    assert len(gpu_field(100, "")) == GPU_WIDTH
+    one = format_bar("box", [0, 100], ram, gpu)
+    many = format_bar("box", list(range(16)), ram_field(None, None), gpu_field(100, ""))
+    assert one.split("\n")[1].count(CELL) == 8
+    assert one.split("\n")[1].count('alpha="1"') == 6
+    assert "RAM   6.0/ 11.3G" in one.split("\n")[1]
+    assert "GPU   0%    0.1/4.0G" in one.split("\n")[1]
+    assert one.split("\n")[0].count('font_size="9216"') == 1
+    assert one.split("\n")[1].count('font_size="9216"') == 2
+    assert [line.count(CELL) for line in many.split("\n") if CELL in line] == [8, 8]
+    assert "RAM" not in many.split("\n")[2]
+    assert "line_height" not in many.split("\n")[0]
+    assert f'line_height="{ROW_PITCH}"' in many.split("\n")[1]
+    assert f'line_height="{ROW_PITCH}"' in many.split("\n")[2]
+    assert f"{CELL}</span><span foreground=" in many.split("\n")[1]
+    assert "rise=" not in many
+    assert "rise=" not in one
+    tall = format_bar("", list(range(20)), ram, gpu)
+    assert "rise=" not in tall
+    assert local_name()
+    assert "." not in local_name()
+    local = payload(1, [0, 100])
+    lines = local["text"].split("\n")
+    assert lines[0] == label(local_name())
+    assert lines[1].count(CELL) == 8
+    assert local["tooltip"].splitlines()[0] == local_name()
+    assert "RAM " in local["text"] and "GPU " in local["text"]
     print("waybar-cores self-test ok")
 
 

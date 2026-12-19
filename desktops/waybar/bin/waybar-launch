@@ -100,7 +100,7 @@ icon_for() {
         Done | Done\ *) menu_icon_file object-select-symbolic ;;
         Refresh) menu_icon_file view-refresh-symbolic ;;
         Look | Theme | Hue | Background | "Lock picture") menu_icon_file preferences-desktop-appearance-symbolic ;;
-        Desk | Displays) menu_icon_file video-display-symbolic ;;
+        Desk | Displays | Space) menu_icon_file video-display-symbolic ;;
         Capture) menu_icon_file camera-photo-symbolic ;;
         "Text size") menu_icon_file preferences-desktop-font-symbolic ;;
         Icons | minimalistic | line) menu_icon_file battery-level-100-symbolic ;;
@@ -122,7 +122,9 @@ icon_for() {
         "Key light") menu_icon_file keyboard-brightness-symbolic ;;
         Screenshot) menu_icon_file camera-photo-symbolic ;;
         *)
-            if [[ "$label" =~ ^([0-9]+)\ pt$ && "${BASH_REMATCH[1]}" == "$TEXT_PT" ]]; then
+            if [[ -n "${SPACE_ROW:-}" && "$label" == "$SPACE_ROW" ]]; then
+                menu_icon_file object-select-symbolic
+            elif [[ "$label" =~ ^([0-9]+)\ pt$ && "${BASH_REMATCH[1]}" == "$TEXT_PT" ]]; then
                 menu_icon_file object-select-symbolic
             fi
             ;;
@@ -143,7 +145,9 @@ bar_tools() {
 }
 
 # menu_row is the 0-based row to highlight. Each menu() call consumes it.
+# SPACE_ROW is the current Space label, so that row keeps the check mark.
 menu_row=0
+SPACE_ROW=""
 
 menu() {
     local lines="$1" prompt="$2" width="$3" old="" label icon input selected
@@ -385,7 +389,8 @@ Super+Shift+Space    Float the window
 Super+Y              Tile or float focus
 Super+A              Parent container
 Super+Shift+Ctrl+A   Agents, symserve, editors
-Super+Ctrl+U         Usage, under the bar
+Super+Ctrl+U         This machine, then hosts
+Super+Ctrl+C         Stay awake
 Super+Shift+Alt+M    Spotify
 Super+F              Fullscreen
 Super+arrows         Move focus
@@ -443,7 +448,8 @@ Menu Left, Super+H   Back one menu level
 Menu Escape          Back one menu level
 Super+Alt+Space      Apps
 Super+Shift+Alt+M    Spotify
-Super+Ctrl+U         Usage, under the bar
+Super+Ctrl+U         This machine, then hosts
+Super+Ctrl+C         Stay awake
 Super+Q              Close the window
 Super+F              Fullscreen
 Super+Alt+F          Full width
@@ -714,8 +720,70 @@ song_label() {
     fi
 }
 
+space_steps() {
+    local key="$1" title="$2" selected shown=() choice factor
+    while true; do
+        mapfile -t shown < <(bar_tools space rows --key "$key") || {
+            notify Space "No scale for ${title}"
+            return 0
+        }
+        [[ "${#shown[@]}" -gt 1 ]] || return 0
+        selected="${shown[0]}"
+        shown=("${shown[@]:1}")
+        [[ "$selected" =~ ^[0-9]+$ ]] || selected=0
+        menu_row="$selected"
+        SPACE_ROW="${shown[$selected]:-}"
+        menu "${#shown[@]}" "$title" 240 "${shown[@]}"
+        SPACE_ROW=""
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept ]] || continue
+        if ! factor="$(bar_tools space factor --key "$key" --label "$choice")"; then
+            notify Space "Could not use ${choice}"
+            continue
+        fi
+        if ! bar_tools space set --key "$key" --scale "$factor"; then
+            notify Space "Could not set ${choice}"
+            continue
+        fi
+        notify Space "${title}: ${choice}"
+    done
+}
+
+space_menu() {
+    local rows=() labels=() i key title
+    mapfile -t rows < <(bar_tools space outputs)
+    if [[ "${#rows[@]}" -eq 0 ]]; then
+        notify Space "No monitor"
+        return 0
+    fi
+    if [[ "${#rows[@]}" -eq 1 ]]; then
+        key="${rows[0]%%$'\t'*}"
+        title="${rows[0]#*$'\t'}"
+        space_steps "$key" "$title"
+        return 0
+    fi
+    while true; do
+        labels=()
+        for i in "${rows[@]}"; do
+            labels+=("${i#*$'\t'}")
+        done
+        menu "${#labels[@]}" Space 360 "${labels[@]}"
+        read_choice
+        [[ "$nav" == back ]] && return 0
+        [[ "$nav" == accept || "$nav" == into ]] || continue
+        for i in "${rows[@]}"; do
+            title="${i#*$'\t'}"
+            if [[ "$title" == "$choice" ]]; then
+                space_steps "${i%%$'\t'*}" "$title"
+                break
+            fi
+        done
+    done
+}
+
 look_rows() {
-    printf '%s\n' "Theme ›" "Background ›" "Lock picture ›" "Text size ›" "Icons ›" "$(song_label)"
+    printf '%s\n' "Theme ›" "Background ›" "Lock picture ›" "Space ›" "Text size ›" "Icons ›" "$(song_label)"
     if [[ "$compositor" == hyprland ]]; then
         printf '%s\n' Hue
     fi
@@ -1033,6 +1101,7 @@ look_menu() {
             Theme) choose_theme ;;
             Background) choose_background ;;
             "Lock picture") choose_lock ;;
+            Space) space_menu ;;
             "Text size") text_size_menu ;;
             Icons) icon_set_menu ;;
             Hue)
@@ -1143,12 +1212,7 @@ session_menu() {
                 ;;
             "Stay awake" | "Allow idle")
                 [[ "$nav" == accept ]] || continue
-                state="$(bar_tools awake toggle || true)"
-                if [[ "$state" == on ]]; then
-                    notify "Stay awake" "Idle is held"
-                else
-                    notify "Stay awake" "Idle can lock again"
-                fi
+                bar_tools awake toggle >/dev/null || true
                 ;;
         esac
     done

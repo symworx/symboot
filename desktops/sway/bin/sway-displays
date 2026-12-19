@@ -23,6 +23,9 @@ opens the next missing number there. Number keys themselves are
 Sway's. This does not pin a workspace to a panel: a pin cannot be
 cleared, and a dock port name changes every reconnect.
 
+A saved Space scale is applied before those widths are measured, so a
+larger scale takes a wider slot in the row.
+
 The watcher listens for screens appearing and disappearing. It does
 not follow ordinary workspace changes. Swap in the Displays menu
 reorders the row when that order is wrong.
@@ -738,6 +741,14 @@ def role_names(row, outputs, names):
     return found
 
 
+def restore_space():
+    """Apply saved monitor scales before the row widths are measured."""
+    tool = os.path.join(os.path.expanduser("~"), ".local", "bin", "bar-tools")
+    if not os.access(tool, os.X_OK):
+        return
+    subprocess.run([tool, "space", "apply", "--scales"], check=False)
+
+
 def apply_layout(closed=None, dry=False):
     if closed is None:
         closed = lid_is_closed()
@@ -769,6 +780,8 @@ def apply_layout(closed=None, dry=False):
             changed = True
     if planned["enable"]:
         outputs = sway_json("get_outputs")
+    restore_space()
+    outputs = sway_json("get_outputs")
     positions = positions_needed(planned["row"], outputs)
     placed = []
     for name, x, y in positions:

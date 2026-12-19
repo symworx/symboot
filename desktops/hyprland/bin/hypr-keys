@@ -57,6 +57,7 @@ SECTIONS = (
     (
         "Session",
         (
+            ("Super+Ctrl+C", "Stay awake"),
             ("Super+Ctrl+L", "Lock"),
             ("Super+Escape", "Log out"),
             ("Super+Shift+E", "Log out"),

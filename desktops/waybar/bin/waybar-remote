@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""RAM, GPU, and per-core load for hosts on the tailnet.
+
+The usage strip runs this while it is open. Hosts are listed in
+~/.config/desktop/usage.hosts, one "label user@host" line each. A label
+is shown only while that Tailscale hostname is online. The squares use
+the same colors as the local core grid. Hover lists each core's percent.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+SAMPLE = r"""echo "## mem"
+awk '/^MemTotal:|^MemAvailable:/ {print}' /proc/meminfo
+echo "## gpu"
+found=0
+for n in /sys/class/drm/card*/device/gpu_busy_percent; do
+  if [ -r "$n" ]; then
+    echo "busy $(cat "$n")"
+    dir=$(dirname "$n")
+    if [ -r "$dir/mem_info_vram_used" ]; then
+      echo "vram_used $(cat "$dir/mem_info_vram_used")"
+    fi
+    if [ -r "$dir/mem_info_vram_total" ]; then
+      echo "vram_total $(cat "$dir/mem_info_vram_total")"
+    fi
+    found=1
+    break
+  fi
+done
+if [ "$found" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
+  line=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits | head -n 1)
+  echo "nvidia-csv $line"
+fi
+echo "## cpu"
+grep "^cpu" /proc/stat
+sleep 0.2
+echo "## cpu"
+grep "^cpu" /proc/stat
+"""
+
+_CORES = None
+
+
+def cores():
+    """The local core grid lives next to this file, in the repo and on PATH."""
+    global _CORES
+    if _CORES is not None:
+        return _CORES
+    path = Path(__file__).resolve().parent / "waybar-cores"
+    loader = importlib.machinery.SourceFileLoader("waybar_cores", str(path))
+    spec = importlib.util.spec_from_loader("waybar_cores", loader)
+    if spec is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    _CORES = module
+    return module
+
+
+def hosts_path():
+    override = os.environ.get("USAGE_HOSTS")
+    if override:
+        return Path(override)
+    config = os.environ.get("XDG_CONFIG_HOME")
+    root = Path(config) if config else Path.home() / ".config"
+    return root / "desktop" / "usage.hosts"
+
+
+def load_hosts(text):
+    """label and ssh target. Comments, blanks, and broken lines are skipped."""
+    hosts = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        hosts.append((parts[0], parts[1]))
+    return hosts
+
+
+def read_hosts():
+    path = hosts_path()
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def online_names(status):
+    """Lowercased Tailscale hostnames that are currently online."""
+    data = json.loads(status)
+    peers = data.get("Peer") or {}
+    items = peers.values() if isinstance(peers, dict) else peers
+    names = set()
+    for peer in items:
+        if not isinstance(peer, dict) or not peer.get("Online"):
+            continue
+        host = str(peer.get("HostName") or "")
+        dns = str(peer.get("DNSName") or "")
+        if host:
+            names.add(host.lower())
+        if dns:
+            names.add(dns.split(".", 1)[0].lower())
+    return names
+
+
+def tailscale_online():
+    try:
+        proc = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return set()
+    try:
+        return online_names(proc.stdout)
+    except json.JSONDecodeError:
+        return set()
+
+
+def parse_cpu_line(line):
+    parts = line.split()
+    nums = [int(part) for part in parts[1:]]
+    while len(nums) < 8:
+        nums.append(0)
+    idle = nums[3] + nums[4]
+    total = sum(nums[:8])
+    return parts[0], [total, idle]
+
+
+def parse_sample(text):
+    mem_total = None
+    mem_avail = None
+    gpu_busy = None
+    vram_used = None
+    vram_total = None
+    vram_unit = "bytes"
+    cpu_blocks = []
+    current = None
+    for line in text.splitlines():
+        if line.strip() == "## cpu":
+            current = []
+            cpu_blocks.append(current)
+            continue
+        if line.startswith("MemTotal:"):
+            mem_total = int(line.split()[1])
+            continue
+        if line.startswith("MemAvailable:"):
+            mem_avail = int(line.split()[1])
+            continue
+        if line.startswith("busy "):
+            gpu_busy = int(line.split()[1])
+            continue
+        if line.startswith("vram_used "):
+            vram_used = int(line.split()[1])
+            continue
+        if line.startswith("vram_total "):
+            vram_total = int(line.split()[1])
+            continue
+        if line.startswith("nvidia-csv "):
+            fields = [part.strip() for part in line.split(None, 1)[1].split(",")]
+            if len(fields) >= 3 and fields[0].isdigit():
+                gpu_busy = int(fields[0])
+                vram_used = int(float(fields[1]))
+                vram_total = int(float(fields[2]))
+                vram_unit = "mib"
+            continue
+        if current is not None and line.startswith("cpu"):
+            current.append(parse_cpu_line(line))
+    if mem_total is None and gpu_busy is None and not cpu_blocks:
+        return None
+    overall, levels = levels_from(cpu_blocks)
+    return {
+        "mem_total_kb": mem_total,
+        "mem_available_kb": mem_avail,
+        "gpu_busy": gpu_busy,
+        "vram_used": vram_used,
+        "vram_total": vram_total,
+        "vram_unit": vram_unit,
+        "overall": overall,
+        "levels": levels,
+    }
+
+
+def levels_from(blocks):
+    if len(blocks) < 2:
+        return None, []
+    prev = {name: vals for name, vals in blocks[0]}
+    overall = None
+    levels = []
+    if "cpu" in prev and any(name == "cpu" for name, _vals in blocks[1]):
+        current = dict(blocks[1])
+        overall = cores().percent(prev["cpu"], current["cpu"])
+    for name, vals in blocks[1]:
+        if name == "cpu":
+            continue
+        old = prev.get(name)
+        if old is None:
+            return None, []
+        levels.append(cores().percent(old, vals))
+    return overall, levels
+
+
+def render_host(name, sample):
+    """Name above a fixed row: cores, RAM, GPU."""
+    grid = cores()
+    ram = grid.ram_field(sample["mem_total_kb"], sample["mem_available_kb"])
+    vram = grid.vram_field(sample["vram_used"], sample["vram_total"], sample["vram_unit"])
+    gpu = grid.gpu_field(sample["gpu_busy"], vram)
+    text = grid.format_bar(name, sample["levels"], ram, gpu)
+    lines = [name]
+    if sample["levels"] and sample["overall"] is not None:
+        lines.append(grid.tooltip(sample["overall"], sample["levels"]))
+    else:
+        lines.append("CPU —")
+    lines.append(ram.strip())
+    lines.append(gpu.strip())
+    return text, "\n".join(lines)
+
+
+def fail_line(name):
+    grid = cores()
+    return grid.format_bar(name, [], grid.ram_field(None, None), grid.gpu_field(None, ""))
+
+
+def ssh_sample(target):
+    remote = "sh -c " + shlex.quote(SAMPLE)
+    try:
+        proc = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=2",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                target,
+                remote,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc).splitlines()[0][:120]
+    if proc.returncode != 0:
+        err = proc.stderr.strip().splitlines()
+        return None, (err[0][:120] if err else f"ssh exited {proc.returncode}")
+    return proc.stdout, ""
+
+
+def collect(hosts, online, fetch):
+    blocks = []
+    tips = []
+    for name, target in hosts:
+        if name.lower() not in online:
+            continue
+        sample, err = fetch(target)
+        parsed = parse_sample(sample) if sample else None
+        if parsed is None:
+            blocks.append(fail_line(name))
+            tips.append(f"{name}\n{err or 'ssh failed'}")
+            continue
+        text, tip = render_host(name, parsed)
+        blocks.append(text)
+        tips.append(tip)
+    if not blocks:
+        return {"text": "", "class": "off", "tooltip": "No remote hosts"}
+    return {"text": "\n\n".join(blocks), "tooltip": "\n\n".join(tips), "class": "on"}
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def self_test():
+    sample = """\
+MemTotal:       11861416 kB
+MemAvailable:    5569508 kB
+busy 0
+vram_used 99983360
+vram_total 4294967296
+## cpu
+cpu  50 0 50 100 0 0 0 0
+cpu0 10 0 0 90 0 0 0 0
+cpu1 40 0 50 10 0 0 0 0
+## cpu
+cpu  100 0 100 150 0 0 0 0
+cpu0 20 0 0 170 0 0 0 0
+cpu1 80 0 100 20 0 0 0 0
+"""
+    parsed = parse_sample(sample)
+    assert parsed["overall"] == 67, parsed["overall"]
+    assert parsed["levels"] == [11, 90], parsed["levels"]
+    assert cores().ram_field(11861416, 5569508) == "RAM   6.0/ 11.3G"
+    assert cores().vram_field(99983360, 4294967296, "bytes") == "0.1/4.0G"
+    assert cores().vram_field(512, 8192, "mib") == "0.5/8.0G"
+    text, tip = render_host("gpuhost", parsed)
+    lines = text.split("\n")
+    assert lines[0] == cores().label("gpuhost")
+    assert lines[1].count(cores().CELL) == 8
+    assert lines[1].count('alpha="1"') == 6
+    assert "RAM   6.0/ 11.3G" in lines[1]
+    assert "GPU   0%    0.1/4.0G" in lines[1]
+    assert tip.splitlines()[:2] == ["gpuhost", "CPU 67%"]
+    assert " 11  90" in tip
+    wide = dict(parsed)
+    wide["levels"] = list(range(16))
+    wide_lines = render_host("gpuhost", wide)[0].split("\n")
+    assert [line.count(cores().CELL) for line in wide_lines if cores().CELL in line] == [8, 8]
+    assert "RAM" not in wide_lines[2]
+    partial = dict(parsed)
+    partial["levels"] = list(range(20))
+    partial_rows = [
+        line
+        for line in render_host("gpuhost", partial)[0].split("\n")
+        if cores().CELL in line
+    ]
+    assert [line.count(cores().CELL) for line in partial_rows] == [8, 8, 8]
+    assert partial_rows[-1].count('alpha="1"') == 4
+    assert 'font_size="9216"' in lines[1]
+    assert all('font_size="9216"' in row for row in partial_rows)
+    def column_text(line):
+        piece = line.split('font_family="monospace"', 1)[1]
+        return piece.split(">", 1)[1].split("</span>", 1)[0]
+
+    assert len(column_text(lines[1])) == len(column_text(wide_lines[1]))
+    nvidia = parse_sample("nvidia-csv 40, 1536, 8192\n")
+    assert nvidia["gpu_busy"] == 40
+    assert nvidia["vram_unit"] == "mib"
+    assert cores().gpu_field(None, "") == "GPU    —" + " " * 12
+    assert cores().color(0) == "#5C30A8"
+    assert cores().color(100) == "#FF4D9A"
+    hosts = load_hosts("# note\n\ngpuhost core@gpuhost\nbare\nextra a b\n")
+    assert hosts == [("gpuhost", "core@gpuhost")]
+    status = json.dumps(
+        {
+            "Peer": {
+                "a": {"HostName": "Gpuhost", "Online": True, "DNSName": "gpuhost.example.ts.net."},
+                "b": {"HostName": "other", "Online": False, "DNSName": "other.example.ts.net."},
+            }
+        }
+    )
+    online = online_names(status)
+    assert online == {"gpuhost"}
+
+    def fetch(target):
+        if target.endswith("down"):
+            return None, "Permission denied"
+        return sample, ""
+
+    shown = collect(
+        [("gpuhost", "core@gpuhost"), ("other", "core@other"), ("gone", "core@down")],
+        {"gpuhost", "gone"},
+        fetch,
+    )
+    assert shown["class"] == "on"
+    assert shown["text"].count(cores().CELL) == 16
+    assert "other" not in shown["text"]
+    assert shown["text"].index("gpuhost") < shown["text"].index("gone")
+    assert "\n\n" in shown["text"]
+    assert cores().label("gone") in shown["text"]
+    assert "Permission denied" in shown["tooltip"]
+    quiet = collect([("other", "core@other")], online, fetch)
+    assert quiet["class"] == "off" and quiet["text"] == ""
+    local = subprocess.run(["sh", "-c", SAMPLE], capture_output=True, text=True, timeout=3, check=False)
+    assert local.returncode == 0, local.stderr
+    live = parse_sample(local.stdout)
+    assert live is not None and live["mem_total_kb"]
+    assert live["levels"], live
+    print("waybar-remote self-test ok")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
+        self_test()
+        return 0
+    try:
+        payload = collect(load_hosts(read_hosts()), tailscale_online(), ssh_sample)
+    except RuntimeError as exc:
+        emit({"text": "", "class": "off", "tooltip": str(exc)})
+        return 0
+    emit(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

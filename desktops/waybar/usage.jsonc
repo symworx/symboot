@@ -1,18 +1,21 @@
-// Usage strip. A second waybar, floated under the main bar.
-// exclusive is off so windows do not reflow. passthrough is on so the
-// strip does not take clicks. Close it from the chip on the main bar.
-// The core and GPU polls live here, so they run only while this bar does.
+// Local usage strip, floated under the main bar. exclusive is off so
+// windows do not reflow. passthrough is on so the strip does not take
+// clicks. Close it from the chip on the main bar.
+// The short host name sits above the cores, as on a remote strip.
+// Cores, RAM, and GPU are one module so the columns match. Height fits
+// that name plus two core rows. usage-remote.jsonc is the next strip
+// down: its margin-top is this margin-top plus this height plus a 6px gap.
 {
   "layer": "top",
   "position": "top",
   "mode": "overlay",
   "exclusive": false,
   "passthrough": true,
-  "height": 36,
+  "height": 44,
   "margin-top": 4,
   "margin-right": 6,
   "spacing": 0,
-  "modules-right": ["custom/cores", "memory", "custom/gpu"],
+  "modules-right": ["custom/cores"],
 
   "custom/cores": {
     "exec": "waybar-cores",
@@ -20,15 +23,5 @@
     "format": "{text}",
     "interval": 2,
     "tooltip": true
-  },
-
-  "memory": {
-    "format": "RAM {used:0.1f}G/{total:0.1f}G",
-    "interval": 5
-  },
-
-  "custom/gpu": {
-    "exec": "waybar-gpu",
-    "interval": 5
   }
 }
