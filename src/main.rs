@@ -881,6 +881,121 @@ mod script_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn librechat_dry_run_publishes_only_the_tailnet_port() {
+        let dir = scratch();
+        let marker = dir.join("podman-ran");
+        let podman = dir.join("bin/podman");
+        fs::write(
+            &podman,
+            format!("#!/bin/sh\necho ran >> {}\nexit 99\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&podman).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&podman, perms).unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("LIBRECHAT_CONTAINERENV", dir.join("no-containerenv"))
+            .env("LIBRECHAT_TAILSCALE_IP", "100.1.2.3")
+            .env("LIBRECHAT_UNIT_DIR", dir.join("units"))
+            .env("LIBRECHAT_STATE_DIR", dir.join("state"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("would pull registry.librechat.ai/librechat-ai/librechat-api:v0.8.9"));
+        assert!(body.contains("would pull docker.io/library/mongo:8.0.20"));
+        assert!(body.contains("would publish 100.1.2.3:3080"));
+        assert!(body.contains("MongoDB is not published."));
+        assert!(body.contains("mode 0600"));
+        assert!(body.contains("Secrets are not printed."));
+        assert!(body.contains("http://100.1.2.3:11434/v1"));
+        assert!(!body.contains("27017"));
+        assert!(!body.contains("CREDS_KEY="));
+        assert!(!marker.exists(), "dry-run started podman");
+        assert!(!dir.join("units/librechat.pod").exists());
+        assert!(!dir.join("state/librechat.env").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn librechat_skips_when_the_answer_is_no() {
+        let dir = scratch();
+        let mut skipped = Command::new("bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("LIBRECHAT_CONTAINERENV", dir.join("no-containerenv"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        skipped.stdin.as_mut().unwrap().write_all(b"n\n").unwrap();
+        let skipped = skipped.wait_with_output().unwrap();
+        let body = text(&skipped);
+        assert!(skipped.status.success(), "{body}");
+        assert!(body.contains("No install selected."));
+        assert!(!body.contains("would pull"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn librechat_refuses_to_run_inside_a_toolbox() {
+        let dir = scratch();
+        let marker = dir.join("containerenv");
+        fs::write(&marker, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("LIBRECHAT_CONTAINERENV", &marker)
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body.contains("Inside a toolbox. Install LibreChat on the host."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn librechat_refuses_latest_and_the_github_image() {
+        let dir = scratch();
+        let latest = Command::new("bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("LIBRECHAT_CONTAINERENV", dir.join("no-containerenv"))
+            .env(
+                "LIBRECHAT_IMAGE",
+                "registry.librechat.ai/librechat-ai/librechat-api:latest",
+            )
+            .output()
+            .unwrap();
+        let body = text(&latest);
+        assert!(!latest.status.success(), "{body}");
+        assert!(body.contains("Refusing"));
+        assert!(body.contains("Pin a release tag."));
+        let github = Command::new("bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("LIBRECHAT_CONTAINERENV", dir.join("no-containerenv"))
+            .env("LIBRECHAT_IMAGE", "ghcr.io/danny-avila/librechat:v0.8.9")
+            .output()
+            .unwrap();
+        let body = text(&github);
+        assert!(!github.status.success(), "{body}");
+        assert!(body.contains("registry.librechat.ai"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn setup_dry_run(dir: &std::path::Path, os_release: &str) -> std::process::Output {
         let marker = dir.join("called");
         let stub = dir.join("bin");

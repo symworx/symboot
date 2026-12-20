@@ -22,6 +22,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tools/install-hermes-agent.sh` runs the Hermes Agent gateway from
   the official image in a rootless podman container. It is not part of
   `symboot install`.
+- `tools/install-librechat.sh` runs LibreChat and MongoDB as a system
+  Quadlet pod. Port 3080 is published on the Tailscale address only.
+  It is not part of `symboot install`.
+- `scripts/bump-version.sh` updates `version` in `CITATION.cff` with
+  the crate version. `date-released` stays a hand edit.
 
 ### Changed
 

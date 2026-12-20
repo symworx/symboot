@@ -13,6 +13,7 @@ tools/install-ai-cli.sh grok claude
 tools/install-ai-cli.sh --all
 tools/install-ollama.sh
 tools/install-hermes-agent.sh
+tools/install-librechat.sh
 ```
 
 `install-ai-cli.sh` installs the official Grok, Claude Code, Codex,
@@ -30,3 +31,11 @@ in a rootless podman container. `~/.hermes` is mounted at `/opt/data`.
 The service is `hermes-agent.service`. No host port is published.
 `--yes` skips the question. `--dry-run` prints the commands and does
 not pull.
+
+`install-librechat.sh` is not asked by `scripts/setup.sh`. It runs
+LibreChat `v0.8.9` and MongoDB `8.0.20` as a system Quadlet pod.
+Port 3080 is published on this machine's Tailscale address only.
+MongoDB is not published. Secrets are written to
+`/var/lib/librechat/librechat.env` mode `0600` and are not printed.
+A later run leaves that file and the Mongo volume. `--yes` skips the
+question. `--dry-run` prints the plan and does not write or start it.
