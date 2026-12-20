@@ -21,6 +21,10 @@ src = "desktops/waybar/usage.jsonc"
 dest = ".config/waybar/usage.jsonc"
 
 [[copy]]
+src = "desktops/waybar/usage-remote.jsonc"
+dest = ".config/waybar/usage-remote.jsonc"
+
+[[copy]]
 src = "desktops/waybar/usage.css"
 dest = ".config/waybar/usage.css"
 

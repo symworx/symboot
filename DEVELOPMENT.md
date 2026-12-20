@@ -35,5 +35,6 @@ in the org standard. CI listens to both until `worx` carries this tree.
 Image pins are separate from the crate version. `scripts/bump-version.sh`
 with no arguments prints the pins and checks the README tables.
 `./scripts/bump-version.sh minor` (no pin name) bumps `[package] version`
-in `Cargo.toml` and the `symboot` entry in `Cargo.lock`. A pin name,
-such as `sjmp minor`, still changes only that image pin.
+in `Cargo.toml`, the `symboot` entry in `Cargo.lock`, and `version` in
+`CITATION.cff`. `date-released` in that file is set by hand on the
+release. A pin name, such as `sjmp minor`, still changes only that image pin.

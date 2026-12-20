@@ -10,9 +10,10 @@
 #   ./scripts/bump-version.sh major
 #   ./scripts/bump-version.sh set 0.2.0
 #   ./scripts/bump-version.sh minor --changelog
-# Updates Cargo.toml and the symboot entry in Cargo.lock. With
-# --changelog, ## [Unreleased] becomes ## [X.Y.Z] and a new Unreleased
-# heading is left above it.
+# Updates Cargo.toml, the symboot entry in Cargo.lock, and the
+# version field in CITATION.cff. date-released in that file is set
+# by hand on the release. With --changelog, ## [Unreleased] becomes
+# ## [X.Y.Z] and a new Unreleased heading is left above it.
 #
 # Image pin mode (name required). Does not change Cargo.toml.
 # Source of truth is the pin in the Containerfile. README tables mirror it.
@@ -361,6 +362,38 @@ read_package_version() {
   ' Cargo.toml
 }
 
+read_cff_version() {
+  [[ -f CITATION.cff ]] || return 0
+  awk '
+    $0 ~ /^version:/ {
+      if (match($0, /"[^"]+"/)) {
+        print substr($0, RSTART + 1, RLENGTH - 2)
+        exit
+      }
+    }
+  ' CITATION.cff
+}
+
+bump_citation_cff() {
+  local new="$1" tmp
+  [[ -f CITATION.cff ]] || return 0
+  if [[ -z "$(read_cff_version)" ]]; then
+    echo "error: CITATION.cff has no version field" >&2
+    exit 1
+  fi
+  tmp="$(mktemp)"
+  awk -v new="$new" '
+    $0 ~ /^version:/ {
+      if (match($0, /"[^"]+"/)) {
+        print substr($0, 1, RSTART) new substr($0, RSTART + RLENGTH - 1)
+        next
+      }
+    }
+    { print }
+  ' CITATION.cff >"$tmp"
+  mv "$tmp" CITATION.cff
+}
+
 read_lock_version() {
   awk '
     $0 ~ /^name = "symboot"$/ { hit=1; next }
@@ -509,12 +542,18 @@ bump_crate_version() {
   if [[ -f Cargo.lock ]]; then
     echo "  Cargo.lock (symboot) $(read_lock_version) → ${new}"
   fi
+  if [[ -f CITATION.cff ]]; then
+    echo "  CITATION.cff version $(read_cff_version) → ${new}"
+  else
+    echo "  CITATION.cff missing; skip"
+  fi
   echo
 
   if [[ "$direction" == "downgrade" ]]; then
     cat <<EOF
-Note: this only rewrites Cargo.toml and Cargo.lock.
+Note: this only rewrites Cargo.toml, Cargo.lock, and CITATION.cff.
   It does not delete git tags or CHANGELOG history.
+  It does not change CITATION.cff date-released.
   Safe if ${current} was never tagged.
 
 EOF
@@ -534,6 +573,7 @@ EOF
 
   bump_cargo_toml "$new"
   bump_cargo_lock "$new"
+  bump_citation_cff "$new"
 
   echo
   echo "Updated symboot to ${new}."

@@ -346,6 +346,7 @@ mod tests {
         assert!(bar.contains("\"on-click\": \"sway-agents\""));
         assert!(style.contains("9pt; /* text-size */"));
         assert!(launch.contains("Text size"));
+        assert!(launch.contains("Space ›"));
         assert!(launch.contains("Stay awake"));
         assert!(launch.contains("-show-icons"));
         assert!(bar.contains("\"modules-center\": [\"clock\", \"custom/spotify\"]"));
@@ -387,6 +388,12 @@ mod tests {
         assert!(menu_conf.contains("$mod+space exec ~/.local/bin/waybar-launch"));
         assert!(launch.contains("Rofi already running"));
         assert!(launch.contains("Super+Ctrl+G         Do list"));
+        assert_eq!(launch.matches("Super+Ctrl+C         Stay awake").count(), 2);
+        let awake = fs::read_to_string(root.join("desktops/sway/config.d/awake.conf")).unwrap();
+        assert!(awake.contains("$mod+Ctrl+c exec ~/.local/bin/bar-tools awake toggle"));
+        assert!(lua.contains("CTRL + C"));
+        assert!(lua.contains("bar-tools awake toggle"));
+        assert!(keys.contains("Super+Ctrl+C"));
         assert!(!menu_conf.contains("unbindsym $mod+d"));
         assert!(launch.contains("Super+D              Dot menu"));
         let shared = fs::read_to_string(root.join("desktops/sway/config.d/shared.conf")).unwrap();
@@ -403,6 +410,12 @@ mod tests {
         let readme = fs::read_to_string(root.join("desktops/README.md")).unwrap();
         assert!(readme.contains("| Super+D | Dot menu"));
         assert!(readme.contains("| Super+Ctrl+G | Do list"));
+        assert_eq!(
+            readme
+                .matches("| Super+Ctrl+C | Stay awake. Press again to allow idle |")
+                .count(),
+            2
+        );
         assert!(readme.contains("| Super+Ctrl+D | App list"));
         let sway_toml = fs::read_to_string(root.join("desktops/sway.toml")).unwrap();
         let hypr_toml = fs::read_to_string(root.join("desktops/hyprland.toml")).unwrap();
@@ -410,6 +423,53 @@ mod tests {
         assert!(hypr_toml.contains(".local/bin/spotify-now"));
         assert!(sway_toml.contains(".local/bin/emacs-launch"));
         assert!(hypr_toml.contains(".local/bin/emacs-launch"));
+    }
+
+    #[test]
+    fn usage_strip_reads_remote_hosts() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let usage = fs::read_to_string(root.join("desktops/waybar/usage.jsonc")).unwrap();
+        let remote = fs::read_to_string(root.join("desktops/waybar/usage-remote.jsonc")).unwrap();
+        let style = fs::read_to_string(root.join("desktops/waybar/usage.css")).unwrap();
+        let launcher = fs::read_to_string(root.join("desktops/waybar/bin/usage-bar")).unwrap();
+        let modules = usage.split("\"modules-right\"").nth(1).unwrap();
+        let block = modules.split(']').next().unwrap();
+        assert!(!block.contains("custom/remote"));
+        assert!(block.contains("custom/cores"));
+        assert!(!block.contains("memory"));
+        assert!(!block.contains("custom/gpu"));
+        assert!(style.contains("#custom-cores,\n#custom-remote.on"));
+        assert!(usage.contains("\"height\": 44"));
+        assert!(usage.contains("\"margin-top\": 4"));
+        assert!(remote.contains("\"margin-top\": 54"));
+        assert!(!remote.contains("\"height\""));
+        assert!(remote.contains("\"exec\": \"waybar-remote\""));
+        assert!(launcher.contains("exec_bar usage-remote"));
+        assert!(launcher.contains("stop_named usage-remote"));
+        let check = std::process::Command::new(root.join("desktops/waybar/bin/usage-bar"))
+            .arg("--self-test")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check.status.success(),
+            "{report}{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        assert!(report.contains("usage-bar self-test ok"));
+        let readme = fs::read_to_string(root.join("desktops/README.md")).unwrap();
+        assert_eq!(readme.matches("This machine's usage under the bar.").count(), 2);
+        let keys = fs::read_to_string(root.join("desktops/waybar/bin/waybar-launch")).unwrap();
+        assert_eq!(keys.matches("This machine, then hosts").count(), 2);
+        assert!(style.contains("#custom-remote.on"));
+        assert!(style.contains("#custom-remote.off"));
+        assert!(!style.contains("#custom-remote.on + #custom-cores"));
+        for manifest in ["desktops/sway.toml", "desktops/hyprland.toml"] {
+            let text = fs::read_to_string(root.join(manifest)).unwrap();
+            assert!(text.contains("desktops/waybar/bin/waybar-remote"), "{manifest}");
+            assert!(text.contains(".local/bin/waybar-remote"), "{manifest}");
+            assert!(text.contains("desktops/waybar/usage-remote.jsonc"), "{manifest}");
+        }
     }
 
     #[test]

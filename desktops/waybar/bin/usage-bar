@@ -1,41 +1,81 @@
 #!/usr/bin/env bash
 # Usage strip under the bar.
 #
-# A second waybar, overlaid just below the main bar. It does not take
-# space from windows, and it does not take clicks. The chip toggles it.
-# Core and GPU polls live in that bar, so they run only while it is open.
+# Super+Ctrl+U and the chip share one cycle. The first press opens this
+# machine. The next press adds the online hosts. The next press closes
+# both. Polls run only while a strip is open. Neither strip takes space
+# from windows or takes clicks.
 set -euo pipefail
 
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 cfg="${config_home}/waybar/usage.jsonc"
+remote_cfg="${config_home}/waybar/usage-remote.jsonc"
 style="${config_home}/waybar/usage.css"
 
-usage_pids() {
+# local when this machine is closed, even if a remote strip was left up.
+# remote when this machine is open and the hosts are not.
+# close when both are open.
+next_step() {
+    local local_up="$1"
+    local remote_up="$2"
+    if [[ "$local_up" == yes && "$remote_up" == yes ]]; then
+        printf '%s\n' close
+        return
+    fi
+    if [[ "$local_up" == yes ]]; then
+        printf '%s\n' remote
+        return
+    fi
+    printf '%s\n' local
+}
+
+pids_for() {
+    local want="$1"
     local pid cmd
     local pids=""
     pids="$(pgrep -x waybar || true)"
     [[ -n "$pids" ]] || return 0
     for pid in $pids; do
         cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+        # The space after the name keeps "usage" from matching "usage-remote".
         case "$cmd" in
-            "waybar -b usage "*|"waybar -b usage")
+            "waybar -b ${want} "*|"waybar -b ${want}")
                 printf '%s\n' "$pid"
                 ;;
         esac
     done
 }
 
-stop_bar() {
+running() {
+    [[ -n "$(pids_for "$1")" ]]
+}
+
+up() {
+    if running "$1"; then
+        printf '%s' yes
+    else
+        printf '%s' no
+    fi
+}
+
+stop_named() {
     local pid
     while read -r pid; do
         [[ -n "$pid" ]] || continue
         kill "$pid" 2>/dev/null || true
-    done < <(usage_pids)
+    done < <(pids_for "$1")
 }
 
-start_bar() {
+stop_bar() {
+    stop_named usage
+    stop_named usage-remote
+}
+
+exec_bar() {
+    local name="$1"
+    local config="$2"
     local cmd sock
-    cmd="waybar -b usage -c ${cfg} -s ${style}"
+    cmd="waybar -b ${name} -c ${config} -s ${style}"
     if [[ -n "${SWAYSOCK:-}" ]]; then
         swaymsg exec "$cmd" >/dev/null
         return
@@ -49,13 +89,20 @@ start_bar() {
         hyprctl dispatch exec "$cmd" >/dev/null
         return
     fi
-    waybar -b usage -c "$cfg" -s "$style" >/dev/null 2>&1 &
+    waybar -b "$name" -c "$config" -s "$style" >/dev/null 2>&1 &
     disown || true
 }
 
 case "${1:-toggle}" in
+    --self-test)
+        [[ "$(next_step no no)" == local ]]
+        [[ "$(next_step yes no)" == remote ]]
+        [[ "$(next_step yes yes)" == close ]]
+        [[ "$(next_step no yes)" == local ]]
+        printf '%s\n' "usage-bar self-test ok"
+        ;;
     status)
-        if [[ -n "$(usage_pids)" ]]; then
+        if running usage || running usage-remote; then
             printf '%s\n' '{"text":" ","class":"on","tooltip":"Usage"}'
         else
             printf '%s\n' '{"text":" ","class":"off","tooltip":"Usage"}'
@@ -65,14 +112,21 @@ case "${1:-toggle}" in
         stop_bar
         ;;
     start)
-        [[ -z "$(usage_pids)" ]] && start_bar
+        running usage || exec_bar usage "$cfg"
         ;;
     toggle)
-        if [[ -n "$(usage_pids)" ]]; then
-            stop_bar
-        else
-            start_bar
-        fi
+        case "$(next_step "$(up usage)" "$(up usage-remote)")" in
+            local)
+                stop_named usage-remote
+                running usage || exec_bar usage "$cfg"
+                ;;
+            remote)
+                running usage-remote || exec_bar usage-remote "$remote_cfg"
+                ;;
+            close)
+                stop_bar
+                ;;
+        esac
         ;;
     *)
         echo "usage: usage-bar toggle|start|stop|status" >&2

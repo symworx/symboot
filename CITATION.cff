@@ -1,0 +1,24 @@
+# Copyright (c) 2026 Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+
+cff-version: 1.2.0
+message: If you use this software, please cite it using these metadata.
+type: software
+title: symboot
+abstract: >
+  Install a Fedora host: atomic desktops, CoreOS, and Server, with
+  small container images and optional Sway, Hyprland, and GNOME
+  terminal session files.
+authors:
+  - family-names: Berry
+    given-names: Nathaniel T.
+version: "0.2.3"
+date-released: "2026-12-17"
+license: Apache-2.0
+repository-code: "https://github.com/symworx/symboot"
+url: "https://github.com/symworx/symboot"
+keywords:
+  - fedora
+  - atomic desktop
+  - containers
+  - installer

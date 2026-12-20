@@ -120,7 +120,8 @@
     "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
   },
 
-  // Chip toggles a strip under the bar. Polls run only while that strip is open.
+  // Chip cycles the strip: this machine, then online hosts, then closed.
+  // Polls run only while a strip is open.
   "custom/usage": {
     "exec": "usage-bar status",
     "return-type": "json",

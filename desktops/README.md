@@ -50,8 +50,9 @@ Super+Shift+B opens Firefox, Super+Shift+F opens files, and Super+Shift+N
 opens Emacs. The current track sits to the right of the clock, and Look
 can hide that title. The block robot opens the agent list. When `symserve`
 is on PATH, that list adds a SymServe section for windows running it.
-Look sets the
-text size (10 pt, then 9, 11, 12, 14, or 16). Capture starts a recording.
+Look sets Space on each monitor, from More space through Normal space
+to Less space in quarter steps, and the text size (10 pt, then 9, 11,
+12, 14, or 16). Capture starts a recording.
 Session holds a reminder or stay awake. The bar leaves a mark while a
 microphone, camera, or screen share is live. Notifications use dunst, and
 the menu uses the purple Rofi theme.
@@ -75,7 +76,8 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Alt+Space | App list. Press again to close it |
 | Super+Shift+Alt+M | Spotify, or focus its window |
 | Super+Shift+Ctrl+A | Agent list |
-| Super+Ctrl+U | Usage strip under the bar |
+| Super+Ctrl+U | This machine's usage under the bar. Press again for online hosts in `~/.config/desktop/usage.hosts`. Press again to close |
+| Super+Ctrl+C | Stay awake. Press again to allow idle |
 | Super+Q | Close the window |
 | Super+Shift+Q | Close the window |
 | Super+M | Hide the window on the scratchpad |
@@ -139,7 +141,8 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list |
 | Super+Shift+Alt+M | Spotify, or focus its window |
-| Super+Ctrl+U | Usage strip under the bar |
+| Super+Ctrl+U | This machine's usage under the bar. Press again for online hosts in `~/.config/desktop/usage.hosts`. Press again to close |
+| Super+Ctrl+C | Stay awake. Press again to allow idle |
 | Super+Q | Close the window |
 | Super+F | Fullscreen |
 | Super+Alt+F | Full width |

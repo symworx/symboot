@@ -37,6 +37,10 @@ src = "desktops/waybar/usage.jsonc"
 dest = ".config/waybar/usage.jsonc"
 
 [[copy]]
+src = "desktops/waybar/usage-remote.jsonc"
+dest = ".config/waybar/usage-remote.jsonc"
+
+[[copy]]
 src = "desktops/waybar/usage.css"
 dest = ".config/waybar/usage.css"
 
@@ -83,6 +87,10 @@ dest = ".local/bin/waybar-gpu"
 [[copy]]
 src = "desktops/waybar/bin/waybar-cores"
 dest = ".local/bin/waybar-cores"
+
+[[copy]]
+src = "desktops/waybar/bin/waybar-remote"
+dest = ".local/bin/waybar-remote"
 
 [[copy]]
 src = "desktops/waybar/bin/waybar-privacy"

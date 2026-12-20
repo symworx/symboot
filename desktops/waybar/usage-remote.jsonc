@@ -1,0 +1,23 @@
+// Remote hosts, stacked under the local usage strip. Height is left
+// open so each host can add a name, an eight-wide core grid, and a
+// stats line. margin-top is usage.jsonc's 4 + 44 + 6.
+// Polls run only while the usage strip is open.
+{
+  "layer": "top",
+  "position": "top",
+  "mode": "overlay",
+  "exclusive": false,
+  "passthrough": true,
+  "margin-top": 54,
+  "margin-right": 6,
+  "spacing": 0,
+  "modules-right": ["custom/remote"],
+
+  "custom/remote": {
+    "exec": "waybar-remote",
+    "return-type": "json",
+    "format": "{text}",
+    "interval": 5,
+    "tooltip": true
+  }
+}

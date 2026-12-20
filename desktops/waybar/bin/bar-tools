@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Text size, icon set, dot menu, coffee cup, Tailscale, power profile, screen recording, reminders, and stay-awake.
+# Text size, monitor space, icon set, dot menu, coffee cup, Tailscale, power profile, screen recording, reminders, and stay-awake.
 # Text size is one number, in points. It moves the bar text, the bar icons,
 # the dot menu, Foot, dunst, mako, and GTK together. 9 is the default.
+# Space is the monitor scale. More space is the smallest scale, Less space
+# is the largest, and Normal space is the scale that monitor already used.
+# The steps between those names are quarters, from 1 to 2.5.
 # Icon pictures are drawn for 9 pt and scale with that number. A Foot font
 # that already has :size= wins when no size has been saved.
 # A recording uses wf-recorder. A reminder is a user systemd timer.
@@ -14,6 +17,7 @@ config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 runtime="${XDG_RUNTIME_DIR:-/tmp}/bar-tools"
 mkdir -p "$runtime"
 state_file="$config_home/desktop/text-size"
+space_file="$config_home/desktop/space.json"
 chrome_file="$config_home/desktop/bar-chrome"
 icon_set_file="$config_home/desktop/icon-set"
 icon_sets_dir="$config_home/waybar/icon-sets"
@@ -1248,6 +1252,291 @@ menu_icon() {
     fi
 }
 
+# Monitor scale. --save-only writes the choice and does not talk to the compositor.
+space_main() {
+    python3 - "$space_file" "$@" <<'PY'
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+STOPS = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5)
+path = sys.argv[1]
+sys.argv = ["space", *sys.argv[2:]]
+
+
+def show(stop):
+    return f"{float(stop):.2f}".rstrip("0").rstrip(".")
+
+
+def snap(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(STOPS, key=lambda stop: (abs(stop - number), stop))
+
+
+def label_for(stop, normal):
+    if abs(stop - normal) < 1e-9:
+        return "Normal space"
+    if stop == STOPS[0]:
+        return "More space"
+    if stop == STOPS[-1]:
+        return "Less space"
+    return show(stop)
+
+
+def load():
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save(data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(tmp, path)
+
+
+def compositor():
+    forced = os.environ.get("SPACE_COMPOSITOR", "")
+    if forced:
+        return forced
+    if os.environ.get("SWAYSOCK"):
+        return "sway"
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return "hyprland"
+    return ""
+
+
+def live_outputs():
+    raw = os.environ.get("SPACE_OUTPUTS", "")
+    if raw:
+        data = json.loads(raw)
+        return data if isinstance(data, list) else []
+    kind = compositor()
+    if kind == "sway":
+        data = json.loads(subprocess.check_output(["swaymsg", "-t", "get_outputs"], text=True))
+    elif kind == "hyprland":
+        data = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
+    else:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def active(output):
+    if "active" not in output:
+        return True
+    return bool(output.get("active"))
+
+
+def output_key(output):
+    parts = []
+    for field in ("make", "model", "serial"):
+        text = str(output.get(field) or "").strip()
+        if text and text.lower() != "unknown":
+            parts.append(text)
+    if parts:
+        return " ".join(parts)
+    return str(output.get("name") or "monitor").strip()
+
+
+def output_label(output, used):
+    model = str(output.get("model") or "").strip()
+    name = str(output.get("name") or "Monitor").strip()
+    label = model or name
+    if label in used:
+        tail = str(output.get("serial") or name)[-4:]
+        label = f"{label} {tail}".strip()
+    used.add(label)
+    return label
+
+
+def find_output(key):
+    for output in live_outputs():
+        if active(output) and output_key(output) == key:
+            return output
+    return None
+
+
+def stored(key):
+    entry = load().get(key)
+    if not isinstance(entry, dict):
+        return None
+    return entry
+
+
+def normal_of(key, fallback):
+    entry = stored(key)
+    if entry and entry.get("normal") is not None:
+        return snap(entry["normal"])
+    if fallback is not None:
+        return snap(fallback)
+    return 1.0
+
+
+def chosen_of(key, fallback):
+    entry = stored(key)
+    if entry and entry.get("scale") is not None:
+        return snap(entry["scale"])
+    if fallback is not None:
+        return snap(fallback)
+    return normal_of(key, None)
+
+
+def live_scale(output):
+    if output is None:
+        return None
+    try:
+        return float(output.get("scale"))
+    except (TypeError, ValueError):
+        return None
+
+
+def rows_for(normal, current):
+    normal = snap(normal)
+    current = snap(current)
+    index = STOPS.index(current)
+    lines = [str(index)]
+    lines.extend(label_for(stop, normal) for stop in STOPS)
+    return lines
+
+
+def factor_for(name, normal):
+    normal = snap(normal)
+    for stop in STOPS:
+        if label_for(stop, normal) == name:
+            return stop
+    raise SystemExit(f"unknown space {name}")
+
+
+def scale_command(kind, name, scale):
+    factor = show(scale)
+    if kind == "sway":
+        return ["swaymsg", "output", name, "scale", factor]
+    if kind == "hyprland":
+        return ["hyprctl", "keyword", "monitor", f"{name},preferred,auto,{factor}"]
+    return []
+
+
+def apply_scales():
+    kind = compositor()
+    data = load()
+    for output in live_outputs():
+        if not active(output):
+            continue
+        entry = data.get(output_key(output))
+        if not isinstance(entry, dict) or entry.get("scale") is None:
+            continue
+        scale = snap(entry["scale"])
+        live = live_scale(output)
+        if live is not None and abs(live - scale) < 0.02:
+            continue
+        command = scale_command(kind, str(output.get("name") or ""), scale)
+        if not command:
+            continue
+        subprocess.run(command, check=False)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="bar-tools space")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    rows = sub.add_parser("rows")
+    rows.add_argument("--key")
+    rows.add_argument("--normal")
+    rows.add_argument("--current")
+
+    factor = sub.add_parser("factor")
+    factor.add_argument("--key")
+    factor.add_argument("--normal")
+    factor.add_argument("--label", required=True)
+
+    setter = sub.add_parser("set")
+    setter.add_argument("--key", required=True)
+    setter.add_argument("--scale", required=True)
+    setter.add_argument("--normal")
+    setter.add_argument("--save-only", action="store_true")
+
+    sub.add_parser("outputs")
+    apply_cmd = sub.add_parser("apply")
+    apply_cmd.add_argument("--scales", action="store_true")
+
+    args = parser.parse_args()
+    if args.cmd == "outputs":
+        used = set()
+        for output in live_outputs():
+            if not active(output):
+                continue
+            print(f"{output_key(output)}\t{output_label(output, used)}")
+        return 0
+    if args.cmd == "rows":
+        if args.normal is not None and args.current is not None:
+            print("\n".join(rows_for(args.normal, args.current)))
+            return 0
+        if not args.key:
+            raise SystemExit("space rows needs --key or --normal and --current")
+        output = find_output(args.key)
+        if output is None and stored(args.key) is None:
+            raise SystemExit(f"unknown monitor {args.key}")
+        live = live_scale(output)
+        normal = snap(args.normal) if args.normal is not None else normal_of(args.key, live)
+        current = snap(args.current) if args.current is not None else chosen_of(args.key, live)
+        print("\n".join(rows_for(normal, current)))
+        return 0
+    if args.cmd == "factor":
+        if args.normal is not None:
+            normal = snap(args.normal)
+        elif args.key:
+            output = find_output(args.key)
+            normal = normal_of(args.key, live_scale(output))
+        else:
+            raise SystemExit("space factor needs --normal or --key")
+        print(show(factor_for(args.label, normal)))
+        return 0
+    if args.cmd == "set":
+        try:
+            requested = float(args.scale)
+        except ValueError:
+            raise SystemExit("space scale must be a quarter from 1 to 2.5") from None
+        scale = snap(requested)
+        if abs(scale - requested) > 0.02:
+            raise SystemExit("space scale must be a quarter from 1 to 2.5")
+        data = load()
+        entry = data.get(args.key)
+        if not isinstance(entry, dict):
+            entry = {}
+        if args.normal is not None:
+            entry["normal"] = snap(args.normal)
+        elif entry.get("normal") is None:
+            output = find_output(args.key)
+            live = live_scale(output)
+            entry["normal"] = snap(live if live is not None else scale)
+        entry["scale"] = scale
+        entry["normal"] = snap(entry["normal"])
+        data[args.key] = {"normal": entry["normal"], "scale": entry["scale"]}
+        save(data)
+        print(show(scale))
+        return 0
+    if args.cmd == "apply":
+        return apply_scales()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+}
+
 case "${1:-}" in
     menu-icon | theme-icon)
         menu_icon
@@ -1276,6 +1565,18 @@ case "${1:-}" in
                 apply_chrome "$1"
                 ;;
         esac
+        ;;
+    space)
+        shift
+        if [[ "${1:-}" == set && " ${*} " != *" --save-only "* ]]; then
+            space_main "$@" --save-only
+            space_main apply --scales
+            if [[ -n "${SWAYSOCK:-}" && -x "${HOME}/.local/bin/sway-displays" ]]; then
+                "${HOME}/.local/bin/sway-displays" apply >/dev/null || true
+            fi
+        else
+            space_main "$@"
+        fi
         ;;
     text-size)
         shift
@@ -1443,9 +1744,11 @@ case "${1:-}" in
                 if awake_on; then
                     stop_awake
                     printf '%s\n' off
+                    notify "Stay awake" "Idle can lock again"
                 else
                     start_awake
                     printf '%s\n' on
+                    notify "Stay awake" "Idle is held"
                 fi
                 ;;
             hold)
@@ -1458,7 +1761,7 @@ case "${1:-}" in
         esac
         ;;
     *)
-        echo "usage: bar-tools text-size|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|todo|awake|agents-icon" >&2
+        echo "usage: bar-tools text-size|space|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|todo|awake|agents-icon" >&2
         exit 1
         ;;
 esac
