@@ -125,10 +125,10 @@ Pinned in the build context:
 | dbt-bigquery | `1.12.4` |
 | dbt-snowflake | `1.12.5` |
 | hipother | `97d245f134d09e91f9948bbbd9d162ce3542ce34` |
-| sjmp | `0.3.0` |
-| symkit | `0.4.0` |
-| symcourse | `0.2.1` |
-| symproject | `0.1.1` |
+| sjmp | `0.4.0` |
+| symkit | `0.6.1` |
+| symcourse | `0.3.1` |
+| symproject | `0.2.0` |
 | Ollama Vulkan | `0.40.18` |
 | Ollama ROCm | `0.40.18` |
 | Ollama CUDA | `0.40.18` |

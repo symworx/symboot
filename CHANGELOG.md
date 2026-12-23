@@ -31,6 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- systools pins `sjmp` `0.4.0`, `symkit` `0.6.1`, `symcourse` `0.3.1`, and `symproject` `0.2.0`.
 - Core squares in the usage strip use the same 2pt gap horizontally
   and vertically.
 - The usage strip shows this machine's short name above its cores, in

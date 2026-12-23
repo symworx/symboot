@@ -9,10 +9,10 @@
 
 FROM localhost/base:latest AS build
 
-ARG SJMP_VERSION=0.3.0
-ARG SYMKIT_VERSION=0.4.0
-ARG SYMCOURSE_VERSION=0.2.1
-ARG SYMPROJECT_VERSION=0.1.1
+ARG SJMP_VERSION=0.4.0
+ARG SYMKIT_VERSION=0.6.1
+ARG SYMCOURSE_VERSION=0.3.1
+ARG SYMPROJECT_VERSION=0.2.0
 
 RUN sudo dnf install -y --setopt=install_weak_deps=False \
         cargo \
