@@ -4,7 +4,8 @@
 #
 # Build images from this checkout. The directory name is the tag.
 # --all builds every Containerfile. Otherwise ask [y/N] for each.
-# dev-gpu and dev-rust, when selected, also get a toolbox and init.sh.
+# cloud, dev-gpu, and dev-rust, when selected, also get a toolbox.
+# dev-gpu and dev-rust then run init.sh. cloud has no init.sh.
 # dev-accel is a base image, not a toolbox.
 set -euo pipefail
 
@@ -24,8 +25,9 @@ dev-gpu and dev-rust need localhost/dev-accel:latest. If either is
 included and dev-accel was skipped, the script asks once to build
 dev-accel first.
 
-dev-accel is not a toolbox. For dev-gpu and dev-rust, a yes also
-creates the toolbox and runs init.sh.
+dev-accel is not a toolbox. For cloud, dev-gpu, and dev-rust, a yes
+also creates the toolbox. dev-gpu and dev-rust then run init.sh.
+cloud has no init.sh.
 EOF
 }
 
@@ -165,10 +167,13 @@ setup_toolbox() {
     fi
 }
 
-if wants dev-gpu || wants dev-rust; then
+if wants cloud || wants dev-gpu || wants dev-rust; then
     if ! command -v toolbox >/dev/null 2>&1; then
         echo "toolbox is not on PATH." >&2
         exit 1
+    fi
+    if wants cloud; then
+        setup_toolbox cloud
     fi
     if wants dev-gpu; then
         setup_toolbox dev-gpu

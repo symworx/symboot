@@ -43,7 +43,7 @@ The order is fixed.
 2. Systools. `./scripts/build-systools.sh` builds `localhost/base`, the `systools` image, and the toolbox, then writes `~/.local/bin` wrappers. `sjmp` is copied out of the image. The `gh` wrapper points host git at `~/.local/bin/gh`.
 3. Host tools, one `[y/N]` each.
 4. On Sway Atomic, the session in this repo.
-5. The other images, one `[y/N]` each. `scripts/build-boxes.sh` is that step on its own. `base` and `dev-accel` stay images. Leave them out of `toolbox create`.
+5. The other images, one `[y/N]` each. `scripts/build-boxes.sh` is that step on its own. A yes for `cloud`, `dev-gpu`, or `dev-rust` also creates that toolbox. `base` and `dev-accel` stay images. Leave them out of `toolbox create`.
 
 On CoreOS and Fedora Server, one feature can be installed without the rest of setup:
 
@@ -125,10 +125,10 @@ Pinned in the build context:
 | dbt-bigquery | `1.12.4` |
 | dbt-snowflake | `1.12.5` |
 | hipother | `97d245f134d09e91f9948bbbd9d162ce3542ce34` |
-| sjmp | `0.3.0` |
-| symkit | `0.4.0` |
-| symcourse | `0.2.1` |
-| symproject | `0.1.1` |
+| sjmp | `0.4.0` |
+| symkit | `0.6.1` |
+| symcourse | `0.3.1` |
+| symproject | `0.2.0` |
 | Ollama Vulkan | `0.40.18` |
 | Ollama ROCm | `0.40.18` |
 | Ollama CUDA | `0.40.18` |
