@@ -1,0 +1,20 @@
+# Copyright (c) 2026, Nathaniel T. Berry
+# Licensed under the Apache License, Version 2.0.
+#
+# ========================================================= #
+# Containerfile for cloud CLIs
+# AWS CLI, Azure CLI, rclone, and S3 sync tools
+# ========================================================= #
+
+FROM localhost/base:latest
+
+RUN sudo dnf install -y \
+    awscli2 \
+    azure-cli \
+    inotify-tools \
+    fuse \
+    rclone \
+    rsync \
+    git curl wget unzip \
+    bash-completion \
+    && sudo dnf clean all

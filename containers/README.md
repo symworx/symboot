@@ -19,6 +19,7 @@ Fedora toolbox build contexts. The directory name is the image tag.
 | `dev-quarto` | `localhost/base` | Quarto `1.11.9` from the upstream tarball. |
 | `dev-tex` | `localhost/base` | `texlive-scheme-medium` and `texlive-subfiles`. |
 | `dev-ts` | `localhost/base` | Fedora `nodejs`, `npm`, and `typescript` (`tsc`, `tsserver`). `node-gyp` uses Python 3.14. |
+| `cloud` | `localhost/base` | `awscli2`, `azure-cli`, `rclone`, `rsync`, `fuse`, and `inotify-tools`. `scripts/build-boxes.sh` creates the toolbox. Credentials stay in the mounted home directory. |
 | `systools` | `localhost/base` | `butane`, `coreos-installer`, `htop`, `lynx`, `nmap`, `pwgen`, `gh`, `neovim`, plus `sjmp` `0.3.0`, `symkit` `0.4.0`, `symcourse` `0.2.1`, and `symproject` `0.1.1`. Installed in `/usr/bin`, with passwordless `sudo` for wheel. `neovim` is not one of those sudo wrappers. `nvim` inside the toolbox reads `~/.config/nvim` from the mounted home. `wl-clipboard`, `xclip`, and `xsel` are on `PATH` so `gh auth login --clipboard` can copy the device code. |
 | [`infer-vulkan`](infer-vulkan/README.md) | `ollama/ollama` `0.40.18` | Ollama with Vulkan, for an iGPU the ROCm build skips. Tried on a Radeon 780M (gfx1103). Built from the upstream tag, so it does not need `localhost/base`. |
 | [`infer-rocm`](infer-rocm/README.md) | `localhost/base` | Pinned Ollama ROCm tag with render-node mounts and SELinux label for discrete AMD GPUs. |

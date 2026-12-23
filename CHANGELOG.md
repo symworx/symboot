@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `containers/cloud` installs `awscli2`, `azure-cli`, `rclone`, `rsync`, `fuse`, and `inotify-tools` on `localhost/base`. `scripts/build-boxes.sh` creates the `cloud` toolbox. Credentials stay in the mounted home directory.
 - Super+Ctrl+C toggles stay awake. The coffee cup does the same.
 - Look → Space scales each monitor from 1 to 2.5 in quarter
   steps. More space is the smallest scale, Less space is the largest,

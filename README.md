@@ -43,7 +43,7 @@ The order is fixed.
 2. Systools. `./scripts/build-systools.sh` builds `localhost/base`, the `systools` image, and the toolbox, then writes `~/.local/bin` wrappers. `sjmp` is copied out of the image. The `gh` wrapper points host git at `~/.local/bin/gh`.
 3. Host tools, one `[y/N]` each.
 4. On Sway Atomic, the session in this repo.
-5. The other images, one `[y/N]` each. `scripts/build-boxes.sh` is that step on its own. `base` and `dev-accel` stay images. Leave them out of `toolbox create`.
+5. The other images, one `[y/N]` each. `scripts/build-boxes.sh` is that step on its own. A yes for `cloud`, `dev-gpu`, or `dev-rust` also creates that toolbox. `base` and `dev-accel` stay images. Leave them out of `toolbox create`.
 
 On CoreOS and Fedora Server, one feature can be installed without the rest of setup:
 
