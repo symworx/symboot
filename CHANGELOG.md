@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tools/install-librechat.sh` runs LibreChat and MongoDB as a system
   Quadlet pod. Port 3080 is published on the Tailscale address only.
   It is not part of `symboot install`.
+- `tools/install-openssl.sh` installs the host `openssl` CLI. Fedora
+  Server uses `dnf`. Fedora atomic layers the RPM with `rpm-ostree`.
+  `tools/install-librechat.sh` stops when `openssl` is missing and
+  tells you to run that installer and reboot.
 - `scripts/bump-version.sh` updates `version` in `CITATION.cff` with
   the crate version. `date-released` stays a hand edit.
 
