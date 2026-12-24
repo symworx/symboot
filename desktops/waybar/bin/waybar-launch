@@ -388,7 +388,7 @@ Super+T              Float the window
 Super+Shift+Space    Float the window
 Super+Y              Tile or float focus
 Super+A              Parent container
-Super+Shift+Ctrl+A   Agents, symserve, editors
+Super+Ctrl+A         Agents, symserve, editors
 Super+Ctrl+U         This machine, then hosts
 Super+Ctrl+C         Stay awake
 Super+Shift+Alt+M    Spotify

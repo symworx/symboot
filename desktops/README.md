@@ -75,7 +75,7 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list. Press again to close it |
 | Super+Shift+Alt+M | Spotify, or focus its window |
-| Super+Shift+Ctrl+A | Agent list |
+| Super+Ctrl+A | Agent list |
 | Super+Ctrl+U | This machine's usage under the bar. Press again for online hosts in `~/.config/desktop/usage.hosts`. Press again to close |
 | Super+Ctrl+C | Stay awake. Press again to allow idle |
 | Super+Q | Close the window |
