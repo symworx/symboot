@@ -46,7 +46,7 @@ assigned to you.
 Return runs a row. Right or Super+L opens a row that leads somewhere.
 Left, Super+H, or Escape goes back one level. On the first page, Escape
 closes the menu. App launches match Omarchy: Super+Return starts Foot,
-Super+Shift+B opens Firefox, Super+Shift+F opens files, and Super+Shift+N
+Super+Ctrl+B and Super+Shift+B open Firefox, Super+Shift+F opens files, and Super+Shift+N
 opens Emacs. The current track sits to the right of the clock, and Look
 can hide that title. The block robot opens the agent list. When `symserve`
 is on PATH, that list adds a SymServe section for windows running it.
@@ -67,6 +67,7 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Return | Foot |
 | Super+Shift+Return | Firefox |
 | Super+Shift+B | Firefox |
+| Super+Ctrl+B | Firefox |
 | Super+Shift+F | Files |
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
@@ -133,6 +134,7 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Return | Foot |
 | Super+Shift+Return | Firefox |
 | Super+Shift+B | Firefox |
+| Super+Ctrl+B | Firefox |
 | Super+Shift+F | Files |
 | Super+Shift+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |

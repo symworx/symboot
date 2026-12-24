@@ -93,6 +93,7 @@ hl.config({
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(browser))
+hl.bind(mainMod .. " + CTRL + B", hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + SHIFT + F", hl.dsp.exec_cmd(files))
 hl.bind(mainMod .. " + SHIFT + N", hl.dsp.exec_cmd(localbin .. "/emacs-launch"))
 hl.bind(mainMod .. " + SHIFT + ALT + M", hl.dsp.exec_cmd(localbin .. "/spotify-now launch"))

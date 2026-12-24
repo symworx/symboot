@@ -371,6 +371,7 @@ sway_keys() {
 Super+Return         Foot
 Super+Shift+Return   Firefox
 Super+Shift+B        Firefox
+Super+Ctrl+B         Firefox
 Super+Shift+F        Files
 Super+Shift+N        Emacs
 Super+Space          Dot menu
@@ -437,6 +438,7 @@ Super                Window list
 Super+Return         Foot
 Super+Shift+Return   Firefox
 Super+Shift+B        Firefox
+Super+Ctrl+B         Firefox
 Super+Shift+F        Files
 Super+Shift+N        Emacs
 Super+Space          Dot menu
