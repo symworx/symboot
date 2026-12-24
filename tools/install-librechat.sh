@@ -5,11 +5,12 @@
 # LibreChat on a server. Not part of `symboot install`.
 # Asks [y/N] unless --yes is passed. --dry-run does not write or start it.
 # LibreChat and MongoDB run as one system Quadlet pod, so the pod
-# survives logout. Port 3080 is published on this machine's Tailscale
+# survives logout. Port 3080 is published on the target machine's Tailscale
 # address only. MongoDB stays inside the pod. Meilisearch is not
 # installed. The image is a pinned tag from registry.librechat.ai.
 # Secrets go into a mode 0600 env file and are not printed. A later
-# run leaves that file and the Mongo volume.
+# run leaves that file and the Mongo volume. When openssl is missing,
+# this stops and tells you to run tools/install-openssl.sh and reboot.
 set -euo pipefail
 
 yes_all=0
@@ -31,7 +32,8 @@ address only. MongoDB is not published.
 Secrets are written to /var/lib/librechat/librechat.env mode 0600.
 The script does not print them. If that file already exists, it is
 left as it is. The same is true of librechat.yaml and the Mongo
-volume.
+volume. When openssl is not on PATH, the script stops. Run
+tools/install-openssl.sh and reboot, then re-run this installer.
 
 Registration stays open so the first account can be created. That
 account is the admin. After it exists, set ALLOW_REGISTRATION=false
@@ -165,6 +167,10 @@ else
     ollama_url="http://the-tailnet-address:11434/v1"
 fi
 
+if ! command -v openssl >/dev/null 2>&1; then
+    die "openssl is not on PATH. Run tools/install-openssl.sh and reboot, then re-run this installer."
+fi
+
 if [[ "$dry_run" -eq 1 ]]; then
     echo "would pull ${image}"
     echo "would pull ${mongo_image}"
@@ -195,7 +201,6 @@ if [[ -z "$ts_ip" ]]; then
 fi
 
 command -v podman >/dev/null 2>&1 || die "podman is not on PATH."
-command -v openssl >/dev/null 2>&1 || die "openssl is not on PATH."
 command -v sudo >/dev/null 2>&1 || die "sudo is not on PATH."
 
 env_file="${state_dir}/librechat.env"

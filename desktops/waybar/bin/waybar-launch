@@ -371,8 +371,11 @@ sway_keys() {
 Super+Return         Foot
 Super+Shift+Return   Firefox
 Super+Shift+B        Firefox
+Super+Ctrl+B         Firefox
 Super+Shift+F        Files
+Super+Ctrl+F         Files
 Super+Shift+N        Emacs
+Super+Ctrl+N         Emacs
 Super+Space          Dot menu
 Super+D              Dot menu
 Super+Ctrl+G         Do list
@@ -388,10 +391,11 @@ Super+T              Float the window
 Super+Shift+Space    Float the window
 Super+Y              Tile or float focus
 Super+A              Parent container
-Super+Shift+Ctrl+A   Agents, symserve, editors
+Super+Ctrl+A         Agents, symserve, editors
 Super+Ctrl+U         This machine, then hosts
 Super+Ctrl+C         Stay awake
 Super+Shift+Alt+M    Spotify
+Super+Ctrl+M         Spotify
 Super+F              Fullscreen
 Super+arrows         Move focus
 Super+H/J/K/L        Move focus
@@ -419,6 +423,7 @@ Super+Ctrl+L         Lock
 Super+Escape         Exit Sway
 Super+Shift+E        Exit Sway
 Super+Shift+S        Screenshot a region
+Super+Ctrl+S         Screenshot a region
 Super+Ctrl+T         Next Foot theme
 Super+Ctrl+W         Next background
 Super+Ctrl+Space     Next background
@@ -437,8 +442,11 @@ Super                Window list
 Super+Return         Foot
 Super+Shift+Return   Firefox
 Super+Shift+B        Firefox
+Super+Ctrl+B         Firefox
 Super+Shift+F        Files
+Super+Ctrl+F         Files
 Super+Shift+N        Emacs
+Super+Ctrl+N         Emacs
 Super+Space          Dot menu
 Super+D              Dot menu
 Super+Ctrl+G         Do list
@@ -448,6 +456,7 @@ Menu Left, Super+H   Back one menu level
 Menu Escape          Back one menu level
 Super+Alt+Space      Apps
 Super+Shift+Alt+M    Spotify
+Super+Ctrl+M         Spotify
 Super+Ctrl+U         This machine, then hosts
 Super+Ctrl+C         Stay awake
 Super+Q              Close the window
@@ -479,6 +488,7 @@ Super+Ctrl+W         Next background
 Super+Ctrl+Space     Next background
 Print                Screenshot a region
 Super+Shift+S        Screenshot a region
+Super+Ctrl+S         Screenshot a region
 Volume keys          Louder, quieter, mute
 Brightness keys      Brighter, dimmer
 EOF

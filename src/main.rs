@@ -894,6 +894,11 @@ mod script_tests {
         let mut perms = fs::metadata(&podman).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&podman, perms).unwrap();
+        let openssl = dir.join("bin/openssl");
+        fs::write(&openssl, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&openssl).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&openssl, perms).unwrap();
         let output = Command::new("bash")
             .arg(repo().join("tools/install-librechat.sh"))
             .args(["--yes", "--dry-run"])
@@ -993,6 +998,145 @@ mod script_tests {
         let body = text(&github);
         assert!(!github.status.success(), "{body}");
         assert!(body.contains("registry.librechat.ai"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn link_bin(dir: &std::path::Path, name: &str) {
+        std::os::unix::fs::symlink(format!("/usr/bin/{name}"), dir.join("bin").join(name)).unwrap();
+    }
+
+    fn stub_bin(path: &std::path::Path, marker: &std::path::Path) {
+        fs::write(path, format!("#!/bin/sh\necho ran >> {}\nexit 99\n", marker.display())).unwrap();
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[test]
+    fn openssl_dry_run_on_server_does_not_install() {
+        let dir = scratch();
+        let marker = dir.join("dnf-ran");
+        link_bin(&dir, "uname");
+        stub_bin(&dir.join("bin/dnf"), &marker);
+        fs::write(dir.join("os-release"), "ID=fedora\nVARIANT_ID=server\n").unwrap();
+        let output = Command::new("/usr/bin/bash")
+            .arg(repo().join("tools/install-openssl.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("OPENSSL_CONTAINERENV", dir.join("no-containerenv"))
+            .env("OPENSSL_OS_RELEASE", dir.join("os-release"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("would run: sudo dnf install -y openssl"));
+        assert!(!marker.exists(), "dry-run called dnf");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openssl_dry_run_on_atomic_layers_with_rpm_ostree() {
+        let dir = scratch();
+        let marker = dir.join("ostree-ran");
+        link_bin(&dir, "uname");
+        stub_bin(&dir.join("bin/rpm-ostree"), &marker);
+        fs::write(dir.join("os-release"), "ID=fedora\nVARIANT_ID=sway-atomic\n").unwrap();
+        let output = Command::new("/usr/bin/bash")
+            .arg(repo().join("tools/install-openssl.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("OPENSSL_CONTAINERENV", dir.join("no-containerenv"))
+            .env("OPENSSL_OS_RELEASE", dir.join("os-release"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("would run: sudo rpm-ostree install --idempotent -y openssl"));
+        assert!(body.contains("openssl is on PATH after reboot."));
+        assert!(!marker.exists(), "dry-run called rpm-ostree");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openssl_refuses_coreos() {
+        let dir = scratch();
+        link_bin(&dir, "uname");
+        fs::write(dir.join("os-release"), "ID=fedora\nVARIANT_ID=coreos\n").unwrap();
+        let output = Command::new("/usr/bin/bash")
+            .arg(repo().join("tools/install-openssl.sh"))
+            .args(["--yes"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("OPENSSL_CONTAINERENV", dir.join("no-containerenv"))
+            .env("OPENSSL_OS_RELEASE", dir.join("os-release"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body.contains("CoreOS does not layer packages."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openssl_skips_when_already_on_path() {
+        let dir = scratch();
+        let marker = dir.join("dnf-ran");
+        stub_bin(&dir.join("bin/openssl"), &marker);
+        let output = Command::new("/usr/bin/bash")
+            .arg(repo().join("tools/install-openssl.sh"))
+            .args(["--yes"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("OPENSSL_CONTAINERENV", dir.join("no-containerenv"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(output.status.success(), "{body}");
+        assert!(body.contains("openssl already on PATH:"));
+        assert!(!marker.exists(), "already-installed openssl was executed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn openssl_refuses_to_run_inside_a_toolbox() {
+        let dir = scratch();
+        let marker = dir.join("containerenv");
+        fs::write(&marker, "").unwrap();
+        let output = Command::new("bash")
+            .arg(repo().join("tools/install-openssl.sh"))
+            .env("HOME", dir.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("OPENSSL_CONTAINERENV", &marker)
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body.contains("Inside a toolbox. Install openssl on the host."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn librechat_warns_when_openssl_is_missing() {
+        let dir = scratch();
+        let output = Command::new("/usr/bin/bash")
+            .arg(repo().join("tools/install-librechat.sh"))
+            .args(["--yes", "--dry-run"])
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("LIBRECHAT_CONTAINERENV", dir.join("no-containerenv"))
+            .env("LIBRECHAT_TAILSCALE_IP", "100.1.2.3")
+            .env("LIBRECHAT_UNIT_DIR", dir.join("units"))
+            .env("LIBRECHAT_STATE_DIR", dir.join("state"))
+            .output()
+            .unwrap();
+        let body = text(&output);
+        assert!(!output.status.success(), "{body}");
+        assert!(body
+            .contains("openssl is not on PATH. Run tools/install-openssl.sh and reboot, then re-run this installer."));
+        assert!(!body.contains("would pull"));
+        assert!(!dir.join("state/librechat.env").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -46,8 +46,8 @@ assigned to you.
 Return runs a row. Right or Super+L opens a row that leads somewhere.
 Left, Super+H, or Escape goes back one level. On the first page, Escape
 closes the menu. App launches match Omarchy: Super+Return starts Foot,
-Super+Shift+B opens Firefox, Super+Shift+F opens files, and Super+Shift+N
-opens Emacs. The current track sits to the right of the clock, and Look
+Super+Ctrl+B and Super+Shift+B open Firefox, Super+Ctrl+F and Super+Shift+F open files, and Super+Ctrl+N and Super+Shift+N
+open Emacs. The current track sits to the right of the clock, and Look
 can hide that title. The block robot opens the agent list. When `symserve`
 is on PATH, that list adds a SymServe section for windows running it.
 Look sets Space on each monitor, from More space through Normal space
@@ -67,15 +67,19 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Return | Foot |
 | Super+Shift+Return | Firefox |
 | Super+Shift+B | Firefox |
+| Super+Ctrl+B | Firefox |
 | Super+Shift+F | Files |
+| Super+Ctrl+F | Files |
 | Super+Shift+N | Emacs, or focus the Emacs window |
+| Super+Ctrl+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
 | Super+Ctrl+D | App list. Press again to close it |
 | Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list. Press again to close it |
 | Super+Shift+Alt+M | Spotify, or focus its window |
-| Super+Shift+Ctrl+A | Agent list |
+| Super+Ctrl+M | Spotify, or focus its window |
+| Super+Ctrl+A | Agent list |
 | Super+Ctrl+U | This machine's usage under the bar. Press again for online hosts in `~/.config/desktop/usage.hosts`. Press again to close |
 | Super+Ctrl+C | Stay awake. Press again to allow idle |
 | Super+Q | Close the window |
@@ -110,6 +114,7 @@ App launches match Omarchy. Super+Shift+L still moves a window right.
 | Super+Escape | Exit Sway |
 | Super+Shift+E | Exit Sway |
 | Super+Shift+S | Screenshot a region |
+| Super+Ctrl+S | Screenshot a region |
 | Super+Shift+C | Reload Sway |
 | Super+Pause | Pass the next keys through to the window |
 | Super+Ctrl+T | Next Foot theme |
@@ -133,14 +138,18 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Return | Foot |
 | Super+Shift+Return | Firefox |
 | Super+Shift+B | Firefox |
+| Super+Ctrl+B | Firefox |
 | Super+Shift+F | Files |
+| Super+Ctrl+F | Files |
 | Super+Shift+N | Emacs, or focus the Emacs window |
+| Super+Ctrl+N | Emacs, or focus the Emacs window |
 | Super+Space | Dot menu. Press again to close it |
 | Super+D | Dot menu. Press again to close it |
 | Super+Ctrl+D | App list |
 | Super+Ctrl+G | Do list. Press again to close it |
 | Super+Alt+Space | App list |
 | Super+Shift+Alt+M | Spotify, or focus its window |
+| Super+Ctrl+M | Spotify, or focus its window |
 | Super+Ctrl+U | This machine's usage under the bar. Press again for online hosts in `~/.config/desktop/usage.hosts`. Press again to close |
 | Super+Ctrl+C | Stay awake. Press again to allow idle |
 | Super+Q | Close the window |
@@ -167,6 +176,7 @@ Super+arrows move focus, the same as Sway and Omarchy.
 | Super+Shift+E | Log out |
 | Print | Screenshot a region |
 | Super+Shift+S | Screenshot a region |
+| Super+Ctrl+S | Screenshot a region |
 | Super+Ctrl+T | Next Foot theme |
 | Super+Ctrl+W | Next background |
 | Super+Ctrl+Space | Next background |

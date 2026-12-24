@@ -89,13 +89,17 @@ hl.config({
     },
 })
 
--- App launches match Omarchy. Super+Ctrl is left for panels on that machine.
+-- App launches. Super+Ctrl+B, F, N, and M match the Shift chords.
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + SHIFT + B", hl.dsp.exec_cmd(browser))
+hl.bind(mainMod .. " + CTRL + B", hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + SHIFT + F", hl.dsp.exec_cmd(files))
+hl.bind(mainMod .. " + CTRL + F", hl.dsp.exec_cmd(files))
 hl.bind(mainMod .. " + SHIFT + N", hl.dsp.exec_cmd(localbin .. "/emacs-launch"))
+hl.bind(mainMod .. " + CTRL + N", hl.dsp.exec_cmd(localbin .. "/emacs-launch"))
 hl.bind(mainMod .. " + SHIFT + ALT + M", hl.dsp.exec_cmd(localbin .. "/spotify-now launch"))
+hl.bind(mainMod .. " + CTRL + M", hl.dsp.exec_cmd(localbin .. "/spotify-now launch"))
 hl.bind(mainMod .. " + space", hl.dsp.exec_cmd(localbin .. "/waybar-launch"))
 hl.bind(mainMod .. " + D", hl.dsp.exec_cmd(localbin .. "/waybar-launch"))
 hl.bind(mainMod .. " + CTRL + D", hl.dsp.exec_cmd(localbin .. "/hypr-app-menu"))
@@ -124,6 +128,7 @@ hl.bind(mainMod .. " + K", hl.dsp.exec_cmd(localbin .. "/hypr-keys"))
 hl.bind(mainMod .. " + CTRL + L", hl.dsp.exec_cmd("hyprlock"))
 hl.bind("Print", hl.dsp.exec_cmd(localbin .. "/hypr-shot"))
 hl.bind(mainMod .. " + SHIFT + S", hl.dsp.exec_cmd(localbin .. "/hypr-shot"))
+hl.bind(mainMod .. " + CTRL + S", hl.dsp.exec_cmd(localbin .. "/hypr-shot"))
 
 -- Laptop keys. These still run on the lock screen.
 hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd(localbin .. "/volume-osd up"), { locked = true, repeating = true })
