@@ -8,12 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added 
+
+### Changed 
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
 
-- On battery, a notice fires once on the way down at 20%, 10%, 5%, and 2%. Charging past a level lets that notice fire again.
-- `containers/cloud` installs `awscli2`, `azure-cli`, `rclone`, `rsync`, `fuse`, and `inotify-tools` on `localhost/base`. `scripts/build-boxes.sh` creates the `cloud` toolbox. Credentials stay in the mounted home directory.
+- On battery, a notice fires once on the way down at 20%, 10%, 5%, and
+  2%. Charging past a level lets that notice fire again.
+- `containers/cloud` installs `awscli2`, `azure-cli`, `rclone`,
+  `rsync`, `fuse`, and `inotify-tools` on
+  `localhost/base`. `scripts/build-boxes.sh` creates the `cloud`
+  toolbox. Credentials stay in the mounted home directory.
 - Super+Ctrl+C toggles stay awake. The coffee cup does the same.
 - Look → Space scales each monitor from 1 to 2.5 in quarter
   steps. More space is the smallest scale, Less space is the largest,
@@ -38,7 +46,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- systools pins `sjmp` `0.4.0`, `symkit` `0.6.1`, `symcourse` `0.3.1`, and `symproject` `0.2.0`.
+- systools pins `sjmp` `0.4.0`, `symkit` `0.6.1`, `symcourse` `0.3.1`,
+  and `symproject` `0.2.0`.
 - Core squares in the usage strip use the same 2pt gap horizontally
   and vertically.
 - The usage strip shows this machine's short name above its cores, in
