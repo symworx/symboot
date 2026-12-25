@@ -8,12 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-
-## [0.3.0] 2026-12-24
+## [0.3.0] - 2026-12-24
 
 ### Added
 
+- On battery, a notice fires once on the way down at 20%, 10%, 5%, and 2%. Charging past a level lets that notice fire again.
 - `containers/cloud` installs `awscli2`, `azure-cli`, `rclone`, `rsync`, `fuse`, and `inotify-tools` on `localhost/base`. `scripts/build-boxes.sh` creates the `cloud` toolbox. Credentials stay in the mounted home directory.
 - Super+Ctrl+C toggles stay awake. The coffee cup does the same.
 - Look → Space scales each monitor from 1 to 2.5 in quarter
@@ -157,6 +156,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Version Links
 
+[0.3.0]: https://github.com/symworx/symboot/releases/tag/v0.3.0
 [0.2.3]: https://github.com/symworx/symboot/releases/tag/v0.2.3
 [0.2.0]: https://github.com/symworx/symboot/releases/tag/v0.2.0
 [0.1.0]: https://github.com/symworx/symboot/releases/tag/v0.1.0

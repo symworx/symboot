@@ -13,7 +13,7 @@ authors:
   - family-names: Berry
     given-names: Nathaniel T.
 version: "0.3.0"
-date-released: "2026-12-17"
+date-released: "2026-12-24"
 license: Apache-2.0
 repository-code: "https://github.com/symworx/symboot"
 url: "https://github.com/symworx/symboot"
