@@ -372,6 +372,13 @@ mod tests {
         let music = fs::read_to_string(root.join("desktops/sway/config.d/music.conf")).unwrap();
         assert!(music.contains("$mod+Shift+Mod1+m exec ~/.local/bin/spotify-now launch"));
         let lua = fs::read_to_string(root.join("desktops/hyprland/config/hypr/hyprland.lua")).unwrap();
+        let battery = fs::read_to_string(root.join("desktops/sway/config.d/battery.conf")).unwrap();
+        assert!(battery.contains("exec_always ~/.local/bin/bar-tools battery watch"));
+        assert!(lua.contains("bar-tools battery watch"));
+        assert!(tools.contains("Battery at 20%"));
+        assert!(tools.contains("Battery at 10%"));
+        assert!(tools.contains("Battery at 5%"));
+        assert!(tools.contains("Battery at 2%"));
         assert!(lua.contains("spotify-now launch"));
         let keys = fs::read_to_string(root.join("desktops/hyprland/bin/hypr-keys")).unwrap();
         assert!(keys.contains("Super+Shift+Alt+M"));

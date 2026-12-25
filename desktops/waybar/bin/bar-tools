@@ -11,6 +11,8 @@
 # The Do list is one line per item in ~/.config/desktop/todos. A line that
 # starts with "x " is done. Issues are a cached gh search in the user cache.
 # Stay awake holds logind idle and the desktop portal's idle inhibit.
+# On battery, one notice fires at 20%, then 10%, 5%, and 2%.
+# Charging past a level lets that notice fire again.
 set -euo pipefail
 
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -112,6 +114,134 @@ power_set() {
         /org/freedesktop/UPower/PowerProfiles \
         org.freedesktop.UPower.PowerProfiles \
         ActiveProfile s "$1"
+}
+
+# Highest first, so a jump down the scale announces the lowest new level.
+battery_levels() {
+    printf '%s\n' 20 10 5 2
+}
+
+battery_marks="$runtime/battery.marks"
+
+battery_read() {
+    percent=""
+    status=""
+    if [[ "${BATTERY_SUPPLY:-}" == none ]]; then
+        return 1
+    fi
+    if [[ -n "${BATTERY_PERCENT+x}" ]]; then
+        percent="$BATTERY_PERCENT"
+        status="${BATTERY_STATUS:-Discharging}"
+        [[ "$percent" =~ ^[0-9]+$ ]] || return 1
+        return 0
+    fi
+    battery_from_sysfs
+}
+
+battery_from_sysfs() {
+    local dir cap st chosen="" chosen_status=""
+    for dir in /sys/class/power_supply/BAT*; do
+        [[ -r "$dir/capacity" && -r "$dir/status" ]] || continue
+        cap="$(<"$dir/capacity")"
+        st="$(<"$dir/status")"
+        [[ "$cap" =~ ^[0-9]+$ ]] || continue
+        if [[ -z "$chosen" ]]; then
+            chosen="$cap"
+            chosen_status="$st"
+            continue
+        fi
+        if [[ "$st" == Discharging && "$chosen_status" != Discharging ]]; then
+            chosen="$cap"
+            chosen_status="$st"
+        elif [[ "$st" == "$chosen_status" && "$cap" -lt "$chosen" ]]; then
+            chosen="$cap"
+            chosen_status="$st"
+        fi
+    done
+    [[ -n "$chosen" ]] || return 1
+    percent="$chosen"
+    status="$chosen_status"
+}
+
+battery_marked() {
+    [[ -f "$battery_marks" ]] || return 1
+    grep -qx -- "$1" "$battery_marks"
+}
+
+battery_mark() {
+    if battery_marked "$1"; then
+        return 0
+    fi
+    printf '%s\n' "$1" >>"$battery_marks"
+}
+
+# Drop a level once the charge has climbed back above it.
+battery_clear_recovered() {
+    local t kept=""
+    [[ -f "$battery_marks" ]] || return 0
+    while IFS= read -r t || [[ -n "$t" ]]; do
+        [[ "$t" =~ ^[0-9]+$ ]] || continue
+        if [[ "$percent" -le "$t" ]]; then
+            kept+="${t}"$'\n'
+        fi
+    done <"$battery_marks"
+    printf '%s' "$kept" >"$battery_marks"
+}
+
+battery_notify() {
+    local level="$1" now="$2" urgency="normal" summary=""
+    case "$level" in
+        20) summary="Battery at 20%" ;;
+        10) summary="Battery at 10%" ;;
+        5)
+            summary="Battery at 5%"
+            urgency="critical"
+            ;;
+        2)
+            summary="Battery at 2%"
+            urgency="critical"
+            ;;
+        *) return 0 ;;
+    esac
+    printf '%s\n' "$summary"
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a "Battery" -u "$urgency" -- "$summary" "${now}% left" >/dev/null 2>&1 || true
+}
+
+battery_check() {
+    local t crossed=""
+    percent=""
+    status=""
+    battery_read || return 0
+    battery_clear_recovered
+    [[ "$status" == Discharging ]] || return 0
+    while IFS= read -r t; do
+        if [[ "$percent" -le "$t" ]] && ! battery_marked "$t"; then
+            crossed="$t"
+        fi
+    done < <(battery_levels)
+    [[ -n "$crossed" ]] || return 0
+    while IFS= read -r t; do
+        if [[ "$percent" -le "$t" ]]; then
+            battery_mark "$t"
+        fi
+    done < <(battery_levels)
+    battery_notify "$crossed" "$percent"
+}
+
+battery_loop() {
+    while true; do
+        battery_check || true
+        sleep "${BATTERY_INTERVAL:-30}"
+    done
+}
+
+battery_watch() {
+    local lock="$runtime/battery.lock"
+    # flock stays held for the life of the loop, so a reload does not
+    # start a second watcher. The lock is not passed to sleep.
+    # -o keeps sleep from inheriting the lock. -E 0: a second watcher exits quietly.
+    exec flock -n -E 0 -o "$lock" "$script" battery loop
 }
 
 reload_waybar() {
@@ -1715,6 +1845,23 @@ case "${1:-}" in
     tailscale-icon)
         tailscale_icon
         ;;
+    battery)
+        case "${2:-}" in
+            check)
+                battery_check
+                ;;
+            loop)
+                battery_loop
+                ;;
+            watch)
+                battery_watch
+                ;;
+            *)
+                echo "usage: bar-tools battery check|watch" >&2
+                exit 1
+                ;;
+        esac
+        ;;
     power)
         case "${2:-}" in
             status | "")
@@ -1761,7 +1908,7 @@ case "${1:-}" in
         esac
         ;;
     *)
-        echo "usage: bar-tools text-size|space|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|record|remind|todo|awake|agents-icon" >&2
+        echo "usage: bar-tools text-size|space|chrome|icon-set|menu-icon|menu-icons|coffee-icon|tailscale-icon|power|battery|record|remind|todo|awake|agents-icon" >&2
         exit 1
         ;;
 esac

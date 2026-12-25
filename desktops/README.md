@@ -55,7 +55,9 @@ to Less space in quarter steps, and the text size (10 pt, then 9, 11,
 12, 14, or 16). Capture starts a recording.
 Session holds a reminder or stay awake. The bar leaves a mark while a
 microphone, camera, or screen share is live. Notifications use dunst, and
-the menu uses the purple Rofi theme.
+the menu uses the purple Rofi theme. On battery, a notice fires once
+on the way down at 20%, 10%, 5%, and 2%. Charging past a level lets
+that notice fire again.
 
 ## Sway keys
 

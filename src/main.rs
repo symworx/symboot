@@ -1856,6 +1856,83 @@ cpu1 80 0 100 20 0 0 0 0
             .unwrap()
     }
 
+    fn battery_notice(dir: &std::path::Path, percent: &str, status: &str) -> std::process::Output {
+        Command::new("bash")
+            .arg(repo().join("desktops/waybar/bin/bar-tools"))
+            .args(["battery", "check"])
+            .env("HOME", dir.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env("XDG_RUNTIME_DIR", dir.join("run"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("NOTIFY_LOG", dir.join("notify.log"))
+            .env("BATTERY_PERCENT", percent)
+            .env("BATTERY_STATUS", status)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn battery_alerts_once_per_level_on_the_way_down() {
+        let dir = scratch();
+        fs::create_dir_all(dir.join("run")).unwrap();
+        write_exe(
+            &dir.join("bin/notify-send"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NOTIFY_LOG\"\n",
+        );
+
+        let quiet = battery_notice(&dir, "21", "Discharging");
+        assert!(quiet.status.success(), "{}", text(&quiet));
+        assert_eq!(text(&quiet).trim(), "");
+
+        let low = battery_notice(&dir, "20", "Discharging");
+        assert!(low.status.success(), "{}", text(&low));
+        assert_eq!(text(&low).trim(), "Battery at 20%");
+        let again = battery_notice(&dir, "19", "Discharging");
+        assert_eq!(text(&again).trim(), "");
+
+        assert_eq!(
+            text(&battery_notice(&dir, "10", "Discharging")).trim(),
+            "Battery at 10%"
+        );
+        assert_eq!(text(&battery_notice(&dir, "9", "Discharging")).trim(), "");
+        assert_eq!(text(&battery_notice(&dir, "5", "Discharging")).trim(), "Battery at 5%");
+        assert_eq!(text(&battery_notice(&dir, "4", "Discharging")).trim(), "");
+        assert_eq!(text(&battery_notice(&dir, "2", "Discharging")).trim(), "Battery at 2%");
+        assert_eq!(text(&battery_notice(&dir, "1", "Discharging")).trim(), "");
+
+        let plugged = battery_notice(&dir, "100", "Charging");
+        assert_eq!(text(&plugged).trim(), "");
+        assert_eq!(
+            text(&battery_notice(&dir, "18", "Discharging")).trim(),
+            "Battery at 20%"
+        );
+
+        assert_eq!(text(&battery_notice(&dir, "100", "Full")).trim(), "");
+        let held = battery_notice(&dir, "3", "Not charging");
+        assert_eq!(text(&held).trim(), "");
+        assert_eq!(text(&battery_notice(&dir, "3", "Discharging")).trim(), "Battery at 5%");
+        assert_eq!(text(&battery_notice(&dir, "2", "Discharging")).trim(), "Battery at 2%");
+
+        let log = fs::read_to_string(dir.join("notify.log")).unwrap();
+        assert!(log.contains("-a Battery -u normal -- Battery at 20% 20% left"), "{log}");
+        assert!(log.contains("-a Battery -u critical -- Battery at 2% 2% left"), "{log}");
+        assert!(!log.contains("Not charging"));
+
+        let none = Command::new("bash")
+            .arg(repo().join("desktops/waybar/bin/bar-tools"))
+            .args(["battery", "check"])
+            .env("HOME", dir.join("home"))
+            .env("XDG_RUNTIME_DIR", dir.join("run"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
+            .env("BATTERY_SUPPLY", "none")
+            .env_remove("BATTERY_PERCENT")
+            .output()
+            .unwrap();
+        assert!(none.status.success(), "{}", text(&none));
+        assert_eq!(text(&none).trim(), "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn remote_usage_self_test() {
         let output = Command::new("python3")
